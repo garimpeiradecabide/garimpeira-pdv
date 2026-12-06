@@ -639,8 +639,8 @@ function renderSuppliers(){
       return '<div class="statline"><span><b>'+esc(item.description||'Peça')+'</b><br><small>'+dateBR(item.saleDate)+' • '+(consigned?'Consignação':'Compra / estoque próprio')+'</small></span><b>'+(consigned?'Repasse: '+money(item.cost):'Sem repasse')+'</b></div>';
     }).join(''):'<div class="empty">Nenhuma peça vendida desta fornecedora.</div>';
     const availableHtml=inStock.length?inStock.map(p=>{
-      const action=p.type==='consignment'&&p.status==='Disponível'?'<button class="secondary" data-return-product="'+esc(p.id)+'">Registrar devolução</button>':'';
-      return '<div class="statline"><span><b>'+esc(p.desc||'Peça')+'</b><br><small>'+esc(p.type==='consignment'?'Consignação':'Compra / estoque próprio')+' • '+esc(p.status)+'</small></span>'+action+'</div>';
+      const actions=(p.status==='Disponível'?'<button type="button" class="secondary" data-edit-product-cost="'+esc(p.id)+'">Editar custo</button>':'')+(p.type==='consignment'&&p.status==='Disponível'?'<button type="button" class="secondary" data-return-product="'+esc(p.id)+'">Registrar devolução</button>':'');
+      return '<div class="statline"><span><b>'+esc(p.desc||'Peça')+'</b><br><small>'+esc(p.type==='consignment'?'Consignação':'Compra / estoque próprio')+' • '+esc(p.status)+' • Custo: '+money(p.cost)+'</small></span><div class="row">'+actions+'</div></div>';
     }).join(''):'<div class="empty">Não há peças no estoque desta fornecedora.</div>';
     const filters='<div class="row" style="margin:10px 0 14px"><button type="button" class="'+(supplierPieceFilter==='all'?'':'secondary')+'" data-piece-filter="all">Todas ('+(sold.length+inStock.length)+')</button><button type="button" class="'+(supplierPieceFilter==='sold'?'':'secondary')+'" data-piece-filter="sold">Vendidas ('+sold.length+')</button><button type="button" class="'+(supplierPieceFilter==='available'?'':'secondary')+'" data-piece-filter="available">No estoque ('+inStock.length+')</button></div>';
     let pieces=filters;
@@ -657,6 +657,7 @@ function renderSuppliers(){
   el('supplierList').querySelectorAll('[data-open-supplier]').forEach(button=>button.addEventListener('click',()=>openSupplierDetails(button.dataset.openSupplier)));
   el('supplierList').querySelectorAll('[data-piece-filter]').forEach(button=>button.addEventListener('click',()=>setSupplierPieceFilter(button.dataset.pieceFilter)));
   el('supplierList').querySelectorAll('[data-return-product]').forEach(button=>button.addEventListener('click',()=>registerSupplierProductReturn(button.dataset.returnProduct)));
+  el('supplierList').querySelectorAll('[data-edit-product-cost]').forEach(button=>button.addEventListener('click',()=>editSupplierProductCost(button.dataset.editProductCost)));
 }
 function setSupplierPieceFilter(filter){
   if(!['all','sold','available'].includes(filter))return;
@@ -668,6 +669,24 @@ function openSupplierDetails(id){
   renderSuppliers();
   const card=el('supplierList').querySelector('h3');
   if(card)card.scrollIntoView({behavior:'smooth',block:'start'});
+}
+async function editSupplierProductCost(productId){
+  const product=db.products.find(row=>row.id===productId);
+  if(!product||product.supplierId!==selectedSupplierId)return;
+  if(product.status!=='Disponível')return alert('O custo só pode ser editado enquanto a peça estiver disponível no estoque. Peças reservadas ou vendidas mantêm o custo registrado na venda.');
+  const entered=prompt('Novo valor de custo de "'+product.desc+'":',Number(product.cost||0).toFixed(2).replace('.',','));
+  if(entered===null)return;
+  const normalized=String(entered).trim().replace(/R\\$\\s?/gi,'').replace(/\\./g,'').replace(',','.');
+  const cost=Number(normalized);
+  if(!normalized||!Number.isFinite(cost)||cost<0)return alert('Informe um valor de custo válido (zero ou maior).');
+  if(Math.abs(cost-Number(product.cost||0))<0.005)return;
+  const {error}=await sb.from('products').update({cost}).eq('id',productId).eq('supplier_id',selectedSupplierId).eq('status','available');
+  if(error)return reportError(error,'Não foi possível atualizar o custo desta peça.');
+  await loadCloud();
+  selectedSupplierId=product.supplierId;
+  supplierPieceFilter='available';
+  renderSuppliers();
+  alert('Custo da peça atualizado. A data de entrada e os demais dados foram mantidos.');
 }
 async function registerSupplierProductReturn(productId){
   const product=db.products.find(row=>row.id===productId);if(!product)return;
