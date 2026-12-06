@@ -676,7 +676,7 @@ async function editSupplierProductCost(productId){
   if(product.status!=='Disponível')return alert('O custo só pode ser editado enquanto a peça estiver disponível no estoque. Peças reservadas ou vendidas mantêm o custo registrado na venda.');
   const entered=prompt('Novo valor de custo de "'+product.desc+'":',Number(product.cost||0).toFixed(2).replace('.',','));
   if(entered===null)return;
-  const normalized=String(entered).trim().replace(/R\\$\\s?/gi,'').replace(/\\./g,'').replace(',','.');
+  const normalized=String(entered).trim().replace(/R\$\s?/gi,'').replace(/\./g,'').replace(',','.');
   const cost=Number(normalized);
   if(!normalized||!Number.isFinite(cost)||cost<0)return alert('Informe um valor de custo válido (zero ou maior).');
   if(Math.abs(cost-Number(product.cost||0))<0.005)return;
