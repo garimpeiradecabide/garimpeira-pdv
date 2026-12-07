@@ -127,7 +127,7 @@ table{width:100%;border-collapse:collapse;margin-top:12px;background:white}th,td
     <div id="cart"></div><div class="note">Cada peça reservada é registrada no banco e fica vinculada à sacolinha da cliente.</div>
   </div></section>
   <section id="bags" class="panel"><div class="card"><h3>Solicitações de fechamento</h3><p class="sub">Pedidos enviados pelas clientes, aguardando conferência da Garimpeira.</p><div id="closeRequestList"></div></div><div class="card"><h3>Sacolinhas permanentes</h3><div id="bagList"></div></div></section>
-  <section id="sales" class="panel"><div class="card"><h3>Histórico de vendas concluídas</h3><p class="sub">Consulte compras finalizadas, peças, valores e pagamentos registrados. O histórico permanece aqui mesmo depois que a sacolinha sai da tela de vendas ao vivo.</p><input id="salesSearch" placeholder="Buscar por cliente ou telefone..." oninput="renderSales()"><div id="salesList"></div></div></section>
+  <section id="sales" class="panel"><div class="card"><h3>Ranking de clientes do mês</h3><p class="sub">As três clientes com maior valor em compras concluídas neste mês. O ranking recomeça a cada mês.</p><div id="monthlyCustomerRanking"></div></div><div class="card"><h3>Histórico de vendas concluídas</h3><p class="sub">Consulte compras finalizadas, peças, valores e pagamentos registrados. O histórico permanece aqui mesmo depois que a sacolinha sai da tela de vendas ao vivo.</p><input id="salesSearch" placeholder="Buscar por cliente ou telefone..." oninput="renderSales()"><div id="salesList"></div></div></section>
   <section id="deliveries" class="panel"><div class="card"><h3>Solicitações de entrega</h3><p class="sub">Pedidos enviados pelas clientes pelo portal. Aceite a solicitação e combine valor e pagamento diretamente pelo WhatsApp. O frete não é cobrado pelo sistema.</p><div id="deliveryRequestList"></div></div></section>
   <section id="results" class="panel"><div class="card"><h3>Lucros e resultados</h3><p class="sub">Acompanhe vendas líquidas, custo/repasse, lucro bruto e valores efetivamente recebidos.</p><div class="formgrid"><div class="field"><label for="reportMode">Período do relatório</label><select id="reportMode" onchange="renderResults()"><option value="month">Por mês</option><option value="week">Por semana</option><option value="live">Por live</option></select></div><div class="field" id="reportMonthField"><label for="reportMonth">Mês</label><input id="reportMonth" type="month" onchange="renderResults()"></div><div class="field" id="reportWeekField" style="display:none"><label for="reportWeekDate">Escolha um dia da semana</label><input id="reportWeekDate" type="date" onchange="renderResults()"></div><div class="field" id="reportLiveField" style="display:none"><label for="reportLiveSession">Live</label><select id="reportLiveSession" onchange="renderResults()"></select></div></div><div id="reportSummary" class="grid"></div><div id="reportDetails"></div><p class="small-muted">Lucro bruto = venda líquida menos o custo das compras, o repasse integral das consignadas e os 60% de custo devidos nas peças por comissão. Os 40% restantes do custo são destacados como parte do brechó. Não desconta despesas fixas da loja. O valor recebido considera somente pagamentos confirmados.</p></div></section>
   <section id="payments" class="panel"><div class="card"><h3>Configurações de recebimento e taxas</h3><p class="sub">Altere a chave aqui quando ela voltar do PicPay para o Mercado Pago. A mudança será refletida no portal das clientes.</p><div class="formgrid">
@@ -147,6 +147,10 @@ const SUPABASE_KEY = 'sb_publishable_haoKT8vSzAEpxwfsapBM1A_4REUsg8T';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{storageKey:'garimpeira-pdv-admin-auth',persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
 let db = {clients:[], suppliers:[], products:[], supplierLots:[], supplierLotReturns:[], bags:{}, bagMeta:{}, closeRequests:{}, paymentSettings:null, payments:[], sales:[], deliveries:[], liveSessions:[], supplierPayments:[], supplierPaymentItems:[], supplierProductReturns:[], legacyEvents:[]};
 let currentUser = null;
+let monthlyCustomerRankingHistory = null;
+let monthlyCustomerRankingLoading = false;
+let monthlyCustomerRankingError = null;
+let monthlyCustomerRankingLoadedMonth = null;
 // Senhas provisórias ficam apenas na memória desta tela administrativa; nunca são gravadas no banco.
 const pendingCustomerAccess = Object.create(null);
 let cameraScanner = null;
@@ -1190,6 +1194,80 @@ function renderSales(){
     return '<details class="card" style="margin:12px 0"><summary style="cursor:pointer"><b>'+esc(customer?.name||'Cliente não identificada')+'</b><br><small>'+closed+' • '+sale.items.length+' peça(s)</small><br><b>'+money(total)+'</b></summary><div style="margin-top:12px"><b>Nota da compra</b>'+itemHtml+'<div class="statline"><span>Subtotal</span><b>'+money(subtotal)+'</b></div>'+(sale.discount>0?'<div class="statline"><span>Desconto</span><b>− '+money(sale.discount)+'</b></div>':'')+'<div class="statline"><b>Total da venda</b><b>'+money(total)+'</b></div><h4>Histórico de pagamentos</h4>'+paymentHtml+'<div style="margin-top:14px"><button class="danger" onclick="deleteCompletedSale(\''+sale.id+'\')">Excluir venda e devolver peças ao estoque</button><p class="small-muted">Se a cliente já pagou, faça a devolução do dinheiro por fora antes de excluir. A exclusão devolve as peças ao estoque e retira a venda e o repasse correspondente do controle da fornecedora.</p></div></div></details>';
   }).join('');
   el('salesList').innerHTML=rows||'<div class="empty">Nenhuma venda concluída encontrada.</div>';
+  renderMonthlyCustomerRanking();
+}
+function localMonthStart(date){
+  return new Date(date.getFullYear(),date.getMonth(),1);
+}
+function monthKey(date){
+  return date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-01';
+}
+function monthLabel(date){
+  const label=date.toLocaleDateString('pt-BR',{month:'long',year:'numeric'});
+  return label.charAt(0).toLocaleUpperCase('pt-BR')+label.slice(1);
+}
+function calculateMonthlyCustomerRanking(monthDate){
+  const year=monthDate.getFullYear(),month=monthDate.getMonth();
+  const totals=new Map();
+  (db.sales||[]).forEach(sale=>{
+    const saleDate=new Date(sale.closedAt||sale.createdAt||'');
+    if(Number.isNaN(saleDate.getTime())||saleDate.getFullYear()!==year||saleDate.getMonth()!==month||!sale.customerId)return;
+    const subtotal=(sale.items||[]).reduce((sum,item)=>sum+Number(item.price||0),0);
+    const saleTotal=Math.max(0,subtotal-Number(sale.discount||0));
+    if(saleTotal<=0)return;
+    const current=totals.get(sale.customerId)||{total:0,reachedAt:0};
+    current.total+=saleTotal;
+    current.reachedAt=Math.max(current.reachedAt,saleDate.getTime());
+    totals.set(sale.customerId,current);
+  });
+  return [...totals.entries()].map(([customerId,value])=>{
+    const customer=db.clients.find(row=>row.id===customerId);
+    return {customerId,name:customer?.name||'Cliente não identificada',total:value.total,reachedAt:value.reachedAt};
+  }).sort((a,b)=>{
+    const difference=b.total-a.total;
+    if(Math.abs(difference)>0.000001)return difference;
+    if(a.reachedAt!==b.reachedAt)return a.reachedAt-b.reachedAt;
+    return a.name.localeCompare(b.name,'pt-BR');
+  }).slice(0,3).map((row,index)=>({...row,position:index+1}));
+}
+async function renderMonthlyCustomerRanking(){
+  const target=el('monthlyCustomerRanking');
+  if(!target)return;
+  const now=new Date(),currentStart=localMonthStart(now),currentKey=monthKey(currentStart);
+  const ranking=calculateMonthlyCustomerRanking(currentStart);
+  if(monthlyCustomerRankingLoadedMonth!==currentKey){
+    monthlyCustomerRankingHistory=null;
+    monthlyCustomerRankingError=null;
+    monthlyCustomerRankingLoadedMonth=currentKey;
+  }
+  if(monthlyCustomerRankingHistory===null&&!monthlyCustomerRankingLoading){
+    monthlyCustomerRankingLoading=true;
+    const {data,error}=await sb.from('monthly_customer_rankings')
+      .select('month_start,podium,finalized_at')
+      .order('month_start',{ascending:false});
+    monthlyCustomerRankingLoading=false;
+    monthlyCustomerRankingHistory=data||[];
+    monthlyCustomerRankingError=error?error.message:null;
+    return renderMonthlyCustomerRanking();
+  }
+  const medals=['🥇','🥈','🥉'];
+  const currentHtml=ranking.length?ranking.map(row=>
+    '<div class="statline"><span><b>'+medals[row.position-1]+' '+row.position+'º lugar — '+esc(row.name)+'</b></span><b>'+money(row.total)+'</b></div>'
+  ).join(''):'<div class="empty">Ainda não há vendas concluídas neste mês para formar o ranking.</div>';
+  const historyRows=(monthlyCustomerRankingHistory||[]).map(record=>{
+    const date=new Date(String(record.month_start)+'T12:00:00');
+    const podium=Array.isArray(record.podium)?record.podium:[];
+    const podiumHtml=podium.length?podium.map((row,index)=>
+      '<div class="statline"><span><b>'+medals[index]+' '+(row.position||index+1)+'º lugar — '+esc(row.customer_name||'Cliente não identificada')+'</b></span><b>'+money(row.total)+'</b></div>'
+    ).join(''):'<div class="empty">Este mês terminou sem vendas para o pódio.</div>';
+    return '<details class="card" style="margin:10px 0"><summary style="cursor:pointer"><b>'+esc(monthLabel(date))+'</b><br><small>Ranking mensal encerrado</small></summary><div style="margin-top:10px">'+podiumHtml+'</div></details>';
+  }).join('');
+  target.innerHTML=
+    '<h4 style="margin:12px 0 4px">'+esc(monthLabel(currentStart))+' • em andamento</h4>'+
+    currentHtml+
+    '<h4 style="margin:22px 0 8px">Histórico de rankings</h4>'+
+    (monthlyCustomerRankingError?'<div class="empty">Não foi possível carregar o histórico: '+esc(monthlyCustomerRankingError)+'</div>':
+      historyRows||'<div class="empty">O primeiro ranking histórico será salvo automaticamente quando este mês terminar.</div>');
 }
 async function deleteCompletedSale(bagId){
   const sale=db.sales.find(row=>row.id===bagId);
