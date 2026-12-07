@@ -15,7 +15,7 @@ Data da conferência: 07/12/2026
 - Região: `sa-east-1` (São Paulo)
 - PostgreSQL: `17.12.0.000`
 - Estado no momento da conferência: `ACTIVE_HEALTHY`
-- 18 tabelas no schema `public`; RLS habilitado em todas.
+- 20 tabelas no schema `public`; RLS habilitado em todas.
 
 ### Contagem de registros observada
 | Tabela | Registros |
@@ -41,7 +41,7 @@ Data da conferência: 07/12/2026
 | supplier_payment_items | 18 |
 | monthly_customer_rankings | 0 |
 
-Observação: a listagem detalhada retornou 20 tabelas públicas; a contagem acima inclui todas as tabelas retornadas. A frase de cabeçalho de 18 tabelas é incorreta; são 20 tabelas.
+Observação: a listagem detalhada retornou 20 tabelas públicas; a contagem acima inclui todas elas.
 
 ## Migrações registradas
 A migração mais recente é `20261207223816_monthly_customer_rankings`.
