@@ -145,7 +145,7 @@ table{width:100%;border-collapse:collapse;margin-top:12px;background:white}th,td
 const SUPABASE_URL = 'https://gcyuvbakxswkjcyqscth.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_haoKT8vSzAEpxwfsapBM1A_4REUsg8T';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{storageKey:'garimpeira-pdv-admin-auth',persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
-let db = {clients:[], suppliers:[], products:[], supplierLots:[], supplierLotReturns:[], bags:{}, bagMeta:{}, closeRequests:{}, paymentSettings:null, payments:[], sales:[], deliveries:[], liveSessions:[], supplierPayments:[], supplierProductReturns:[], legacyEvents:[]};
+let db = {clients:[], suppliers:[], products:[], supplierLots:[], supplierLotReturns:[], bags:{}, bagMeta:{}, closeRequests:{}, paymentSettings:null, payments:[], sales:[], deliveries:[], liveSessions:[], supplierPayments:[], supplierPaymentItems:[], supplierProductReturns:[], legacyEvents:[]};
 let currentUser = null;
 // Senhas provisórias ficam apenas na memória desta tela administrativa; nunca são gravadas no banco.
 const pendingCustomerAccess = Object.create(null);
@@ -197,7 +197,7 @@ el('loginForm').addEventListener('submit',async e=>{
   catch(err){console.error(err);el('loginMessage').textContent='Não foi possível entrar: '+(err.message||'verifique e-mail e senha');}
 });
 async function loadCloud(){
-  const [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,lots,lotReturns,productReturns]=await Promise.all([
+  const [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,supplierPaymentItems,lots,lotReturns,productReturns]=await Promise.all([
     sb.from('customers').select('*').order('created_at',{ascending:false}),
     sb.from('suppliers').select('*').order('name'),
     sb.from('products').select('*').order('created_at',{ascending:false}),
@@ -211,13 +211,14 @@ async function loadCloud(){
     sb.from('deliveries').select('*').order('created_at',{ascending:false}),
     sb.from('live_sessions').select('*').order('started_at',{ascending:false}),
     sb.from('supplier_payments').select('*').order('paid_at',{ascending:false}),
+    sb.rpc('admin_get_supplier_payment_items'),
     sb.from('supplier_lots').select('*').order('entered_at',{ascending:false}),
     sb.from('supplier_lot_returns').select('*').order('returned_at',{ascending:false}),
     sb.from('supplier_product_returns').select('*').order('returned_at',{ascending:false})
   ]);
-  for(const r of [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,lots,lotReturns,productReturns]) if(r.error) throw r.error;
+  for(const r of [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,supplierPaymentItems,lots,lotReturns,productReturns]) if(r.error) throw r.error;
   db.clients=c.data.map(x=>({id:x.id,name:x.name,phone:x.phone||'',email:x.email||'',authUserId:x.auth_user_id||null,obs:x.notes||''}));
-  db.liveSessions=liveSessions.data||[];db.supplierPayments=supplierPayments.data||[];
+  db.liveSessions=liveSessions.data||[];db.supplierPayments=supplierPayments.data||[];db.supplierPaymentItems=supplierPaymentItems.data||[];
   db.supplierLots=lots.data||[];db.supplierLotReturns=lotReturns.data||[];db.supplierProductReturns=productReturns.data||[];
   db.suppliers=s.data.map(x=>({id:x.id,name:x.name,phone:x.phone||'',rule:x.settlement_rule||'',defaultAcquisitionType:x.default_acquisition_type||'consignment',notes:x.notes||'',active:x.active!==false}));
   db.products=p.data.map(x=>({id:x.id,desc:x.description,short:x.short_code||'',size:x.size||'',cost:Number(x.cost||0),price:Number(x.sale_price||0),supplierId:x.supplier_id,supplierLotId:x.supplier_lot_id||null,supplier:(s.data.find(y=>y.id===x.supplier_id)||{}).name||'',type:x.acquisition_type,barcode:x.barcode||'',status:x.status==='available'?'Disponível':x.status==='reserved'?'Reservada':x.status==='sold'?'Vendida':'Baixada'}));
