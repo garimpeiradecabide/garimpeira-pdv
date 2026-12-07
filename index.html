@@ -151,6 +151,7 @@ let currentUser = null;
 const pendingCustomerAccess = Object.create(null);
 let cameraScanner = null;
 let cameraTarget = null;
+let supplierDetailTab = 'pending';
 const el = id => document.getElementById(id);
 const money = n => Number(n || 0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -626,7 +627,7 @@ function renderSuppliers(){
   const supplier=db.suppliers.find(row=>row.id===selectedSupplierId);let detail='';
   if(supplier){
     const sold=db.sales.flatMap(sale=>sale.items.filter(item=>item.supplierId===supplier.id).map(item=>({...item,saleDate:sale.closedAt||sale.createdAt}))).sort((a,b)=>new Date(b.saleDate)-new Date(a.saleDate));
-    const due=sold.reduce((sum,item)=>sum+supplierPayable(item),0),commissionShare=sold.reduce((sum,item)=>sum+brechoCommissionShare(item),0);
+    const due=sold.reduce((sum,item)=>sum+supplierPayable(item),0);
     const payments=db.supplierPayments.filter(row=>row.supplier_id===supplier.id).sort((a,b)=>new Date(b.paid_at)-new Date(a.paid_at));
     const paid=payments.reduce((sum,row)=>sum+Number(row.amount||0),0),pending=Math.max(0,due-paid);
     const inStock=db.products.filter(p=>p.supplierId===supplier.id&&['Disponível','Reservada'].includes(p.status));
@@ -642,13 +643,15 @@ function renderSuppliers(){
     }).join(''):'<div class="empty">Não há peças no estoque desta fornecedora.</div>';
     const filters='<div class="row" style="margin:10px 0 14px"><button type="button" class="'+(supplierPieceFilter==='all'?'':'secondary')+'" data-piece-filter="all">Todas ('+(sold.length+inStock.length)+')</button><button type="button" class="'+(supplierPieceFilter==='sold'?'':'secondary')+'" data-piece-filter="sold">Vendidas ('+sold.length+')</button><button type="button" class="'+(supplierPieceFilter==='available'?'':'secondary')+'" data-piece-filter="available">No estoque ('+inStock.length+')</button></div>';
     let pieces=filters;if(supplierPieceFilter==='all'||supplierPieceFilter==='sold')pieces+='<h4>Peças vendidas ('+sold.length+')</h4>'+soldHtml;if(supplierPieceFilter==='all'||supplierPieceFilter==='available')pieces+='<h4 style="margin-top:22px">Peças no estoque ('+inStock.length+')</h4>'+availableHtml;
-    detail='<div class="card" style="margin-top:18px;border:1px solid var(--line)"><h3>Acerto — '+esc(supplier.name)+'</h3><div class="note"><b>Modalidade padrão da fornecedora</b><div class="row"><select id="supplierDefaultType"><option value="consignment">Consignação — 100% do custo para a fornecedora</option><option value="commission">Comissão — 60% do custo para a fornecedora / 40% para o brechó</option><option value="purchase">Compra — sem repasse</option></select><button type="button" onclick="saveSupplierDefaultType(&quot;'+esc(supplier.id)+'&quot;)">Salvar modalidade</button></div><small>Ao salvar, a modalidade será aplicada às '+availableCount+' peça(s) disponíveis desta fornecedora. Peças reservadas e vendidas não serão alteradas. Você poderá alterar cada peça disponível individualmente.</small></div><div class="formgrid"><div class="statline"><span>Total a repassar</span><b>'+money(due)+'</b></div><div class="statline"><span>Parte do brechó nas comissões (40% do custo)</span><b>'+money(commissionShare)+'</b></div><div class="statline"><span>Já pago</span><b>'+money(paid)+'</b></div><div class="statline"><span>Saldo pendente</span><b>'+money(pending)+'</b></div></div><div class="row" style="margin:12px 0"><button onclick="registerSupplierPayment(&quot;'+esc(supplier.id)+'&quot)" '+(pending<=0?'disabled':'')+'>Registrar pagamento</button><button class="secondary" onclick="selectedSupplierId=null;renderSuppliers()">Fechar ficha</button></div>'+pieces;
-    detail+='<h4 style="margin-top:22px">Histórico de pagamentos</h4>'+ (payments.length?payments.map(row=>'<div class="statline"><span><b>'+money(row.amount)+'</b><br><small>'+dateBR(row.paid_at)+' • '+esc(row.description||'Pagamento registrado')+'</small></span><span class="pill">Pago</span></div>').join(''):'<div class="empty">Nenhum pagamento registrado.</div>');
-    detail+='<h4 style="margin-top:22px">Histórico de devoluções</h4>'+ (returns.length?returns.map(row=>'<div class="statline"><span><b>'+esc(row.product_description||'Peça')+'</b><br><small>Devolvida em '+dateBR(row.returned_at)+(row.notes?' • '+esc(row.notes):'')+'</small></span><span class="pill">Devolvida</span></div>').join(''):'<div class="empty">Nenhuma devolução registrada.</div>')+'</div>';
+    const pendingContent='<div class="note"><b>Modalidade padrão da fornecedora</b><div class="row"><select id="supplierDefaultType"><option value="consignment">Consignação — 100% do custo para a fornecedora</option><option value="commission">Comissão — 60% do custo para a fornecedora / 40% para o brechó</option><option value="purchase">Compra — sem repasse</option></select><button type="button" onclick="saveSupplierDefaultType(&quot;'+esc(supplier.id)+'&quot;)">Salvar modalidade</button></div><small>Ao salvar, a modalidade será aplicada às '+availableCount+' peça(s) disponíveis desta fornecedora. Peças reservadas e vendidas não serão alteradas. Você poderá alterar cada peça disponível individualmente.</small></div><div class="card" style="margin:12px 0;padding:14px"><div class="statline"><span><b>Pendente a pagar</b></span><b>'+money(pending)+'</b></div>'+(pending>0?'<button style="margin-top:10px" onclick="registerSupplierPayment(&quot;'+esc(supplier.id)+'&quot)">Registrar pagamento</button>':'<p class="small-muted" style="margin:8px 0 0">Não há pagamentos pendentes para esta fornecedora.</p>')+'</div>'+pieces;
+    const historyContent=payments.length?payments.map(row=>'<div class="statline"><span><b>'+money(row.amount)+'</b><br><small>Data do pagamento: '+dateBR(row.paid_at)+(row.description?' • '+esc(row.description):'')+'</small></span></div>').join(''):'<div class="empty">Nenhum pagamento registrado para esta fornecedora.</div>';
+    const returnsContent=returns.length?returns.map(row=>'<div class="statline"><span><b>'+esc(row.product_description||'Peça')+'</b><br><small>Devolvida em '+dateBR(row.returned_at)+(row.notes?' • '+esc(row.notes):'')+'</small></span><span class="pill">Devolvida</span></div>').join(''):'<div class="empty">Nenhuma devolução registrada.</div>';
+    detail='<div class="card" style="margin-top:18px;border:1px solid var(--line)"><h3>Acerto — '+esc(supplier.name)+'</h3><div class="row" style="margin:12px 0"><button type="button" class="'+(supplierDetailTab==='pending'?'':'secondary')+'" data-supplier-tab="pending">Pendentes</button><button type="button" class="'+(supplierDetailTab==='history'?'':'secondary')+'" data-supplier-tab="history">Histórico de pagamento ('+payments.length+')</button></div>'+(supplierDetailTab==='history'?'<h4>Histórico de pagamento</h4>'+historyContent:pendingContent)+'<h4 style="margin-top:22px">Histórico de devoluções</h4>'+returnsContent+'</div>';
   }
   el('supplierList').innerHTML=(rows||'<div class="empty">Nenhuma fornecedora cadastrada.</div>')+detail;
   const defaultSelect=el('supplierDefaultType');if(defaultSelect&&supplier)defaultSelect.value=supplier.defaultAcquisitionType||'consignment';
   el('supplierList').querySelectorAll('[data-open-supplier]').forEach(b=>b.addEventListener('click',()=>openSupplierDetails(b.dataset.openSupplier)));
+  el('supplierList').querySelectorAll('[data-supplier-tab]').forEach(b=>b.addEventListener('click',()=>{supplierDetailTab=b.dataset.supplierTab;renderSuppliers();}));
   el('supplierList').querySelectorAll('[data-piece-filter]').forEach(b=>b.addEventListener('click',()=>setSupplierPieceFilter(b.dataset.pieceFilter)));
   el('supplierList').querySelectorAll('[data-return-product]').forEach(b=>b.addEventListener('click',()=>registerSupplierProductReturn(b.dataset.returnProduct)));
   el('supplierList').querySelectorAll('[data-edit-product-cost]').forEach(b=>b.addEventListener('click',()=>editSupplierProductCost(b.dataset.editProductCost)));
@@ -679,7 +682,7 @@ function setSupplierPieceFilter(filter){
   renderSuppliers();
 }
 function openSupplierDetails(id){
-  selectedSupplierId=String(id);
+  selectedSupplierId=String(id);supplierDetailTab='pending';
   renderSuppliers();
   const card=el('supplierList').querySelector('h3');
   if(card)card.scrollIntoView({behavior:'smooth',block:'start'});
@@ -729,7 +732,7 @@ async function registerSupplierPayment(supplierId){
   const description=prompt('Observação do pagamento (opcional):','')||null;
   const {error}=await sb.rpc('admin_register_supplier_payment',{p_supplier_id:supplierId,p_amount:amount,p_paid_at:new Date(date+'T12:00:00').toISOString(),p_description:description});
   if(error)return reportError(error,'Não foi possível registrar o pagamento à fornecedora.');
-  await loadCloud();alert('Pagamento registrado. O saldo pendente da fornecedora foi atualizado.');
+  await loadCloud();selectedSupplierId=supplierId;supplierDetailTab='pending';renderSuppliers();alert('Pagamento registrado. O saldo pendente da fornecedora foi atualizado. O pagamento ficou no Histórico de pagamento.');
 }
 async function startLiveSession(){
   const title=el('liveTitle').value.trim();if(!title)return alert('Dê um nome para esta live.');
