@@ -787,7 +787,7 @@ function renderResults(){
     selectedSales=db.sales.filter(sale=>sale.closedAt&&new Date(sale.closedAt)>=start&&new Date(sale.closedAt)<end);
   }else if(liveId){selectedSales=db.sales.filter(sale=>sale.items.some(item=>item.liveSessionId===liveId));}
   else selectedSales=[];
-  let revenue=0,cost=0,received=0;const detailRows=[];
+  let revenue=0,cost=0,received=0,commissionShareTotal=0,commissionExtraTotal=0;const detailRows=[];
   for(const sale of selectedSales){
     const bagGross=sale.items.reduce((sum,item)=>sum+item.price,0);
     const items=mode==='live'?sale.items.filter(item=>item.liveSessionId===liveId):sale.items;
@@ -795,10 +795,13 @@ function renderResults(){
     const discountShare=bagGross>0?sale.discount*(chosenGross/bagGross):0;
     const net=chosenGross-discountShare;
     const itemCost=items.reduce((sum,item)=>sum+(item.acquisitionType==='commission'?supplierPayable(item):Number(item.cost||0)),0);
-    const commissionShare=items.reduce((sum,item)=>sum+brechoCommissionShare(item),0);
+    const commissionItems=items.filter(item=>item.acquisitionType==='commission');
+    const commissionShare=commissionItems.reduce((sum,item)=>sum+brechoCommissionShare(item),0);
+    const commissionExtra=commissionItems.reduce((sum,item)=>{const allocatedDiscount=bagGross>0?sale.discount*(item.price/bagGross):0;return sum+(Number(item.price||0)-allocatedDiscount-Number(item.cost||0));},0);
+    commissionShareTotal+=commissionShare;commissionExtraTotal+=commissionExtra;
     revenue+=net;cost+=itemCost;
     const customer=db.clients.find(row=>row.id===sale.customerId);
-    detailRows.push('<div class="statline"><span><b>'+esc(customer?.name||'Cliente')+'</b><br><small>'+items.length+' peça(s) • '+(sale.closedAt?new Date(sale.closedAt).toLocaleDateString('pt-BR'):'Data não informada')+'</small></span><span style="text-align:right"><b>'+money(net)+'</b><br><small>Custo/repasse '+money(itemCost)+(commissionShare>0?' • Parte do brechó nas comissões '+money(commissionShare):'')+'</small></span></div>');
+    detailRows.push('<div class="statline"><span><b>'+esc(customer?.name||'Cliente')+'</b><br><small>'+items.length+' peça(s) • '+(sale.closedAt?new Date(sale.closedAt).toLocaleDateString('pt-BR'):'Data não informada')+'</small></span><span style="text-align:right"><b>'+money(net)+'</b><br><small>Custo/repasse '+money(itemCost)+(commissionItems.length?' • Parte do brechó nas comissões '+money(commissionShare)+' • Ganho adicional nas vendas por comissão '+money(commissionExtra):'')+'</small></span></div>');
     const paidRows=db.payments.filter(payment=>payment.bag_id===sale.id&&payment.status==='paid'&&!payment.superseded_at);
     const paidValue=paidRows.reduce((sum,payment)=>sum+Number(payment.base_amount??payment.amount??0),0);
     if(mode==='live')received+=bagGross>0?paidValue*(chosenGross/bagGross):0;
@@ -807,9 +810,8 @@ function renderResults(){
     received=db.payments.filter(payment=>payment.status==='paid'&&!payment.superseded_at&&payment.paid_at&&new Date(payment.paid_at)>=start&&new Date(payment.paid_at)<end).reduce((sum,payment)=>sum+Number(payment.base_amount??payment.amount??0),0);
   }
   const profit=revenue-cost;
-  const commissionShareTotal=selectedSales.reduce((sum,sale)=>sum+sale.items.filter(item=>mode!=='live'||item.liveSessionId===liveId).reduce((part,item)=>part+brechoCommissionShare(item),0),0);
   const cards=[['Vendas líquidas',revenue],['Custo / repasse',cost],['Parte do brechó nas comissões',commissionShareTotal],['Lucro bruto',profit],['Recebido',received]];
-  el('reportSummary').innerHTML=cards.map(([label,value])=>'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong></div>').join('');
+  el('reportSummary').innerHTML=cards.map(([label,value])=>label==='Parte do brechó nas comissões'?'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong><small style="display:block;color:var(--muted);margin-top:5px">Ganho adicional nas vendas por comissão: <b>'+money(commissionExtraTotal)+'</b></small></div>':'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong></div>').join('');
   el('reportDetails').innerHTML='<h3>Vendas do período ('+selectedSales.length+')</h3>'+(detailRows.join('')||'<div class="empty">'+(mode==='live'&&!liveId?'Selecione uma live para consultar o resultado.':'Nenhuma venda concluída neste período.')+'</div>');
 }
 
