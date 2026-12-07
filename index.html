@@ -187,7 +187,7 @@ async function login(email,password){
   setStatus('Conectado ao Supabase',true);
 }
 async function logout(){
-  await sb.auth.signOut();currentUser=null;db={clients:[],suppliers:[],products:[],bags:{},bagMeta:{},closeRequests:{},sales:[],payments:[]};
+  await sb.auth.signOut();currentUser=null;db={clients:[],suppliers:[],products:[],bags:{},bagMeta:{},closeRequests:{},sales:[],payments:[],supplierPayments:[],supplierPaymentItems:[]};
   el('app').style.display='none';el('loginScreen').style.display='block';el('logoutBtn').style.display='none';
   setStatus('Sessão encerrada');
 }
