@@ -730,7 +730,7 @@ async function migrateSupplierProduct(productId){
   const destination=destinations[index];
   const rawCost=prompt('Novo custo de "'+product.desc+'" ao migrar para '+destination.name+':',Number(product.cost||0).toFixed(2).replace('.',','));
   if(rawCost===null)return;
-  const normalized=String(rawCost).trim().replaceAll('R
+  const normalized=String(rawCost).trim().replaceAll('R'+'$','').replaceAll(' ','').replaceAll('.','').replace(',','.');
   const cost=Number(normalized);
   if(!normalized||!Number.isFinite(cost)||cost<0)return alert('Informe um custo válido (zero ou maior).');
   const type=destination.defaultAcquisitionType||'purchase';
