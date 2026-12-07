@@ -730,7 +730,511 @@ async function migrateSupplierProduct(productId){
   const destination=destinations[index];
   const rawCost=prompt('Novo custo de "'+product.desc+'" ao migrar para '+destination.name+':',Number(product.cost||0).toFixed(2).replace('.',','));
   if(rawCost===null)return;
-  const normalized=String(rawCost).trim().replace(/R\\$\\s?/gi,'').replace(/\\./g,'').replace(',','.');
+  const normalized=String(rawCost).trim().replaceAll('R
+  const cost=Number(normalized);
+  if(!normalized||!Number.isFinite(cost)||cost<0)return alert('Informe um custo válido (zero ou maior).');
+  const type=destination.defaultAcquisitionType||'purchase';
+  const typeText=typeLabel(type);
+  if(!confirm('CONFIRMAR MIGRAÇÃO DA PEÇA\n\nPeça: '+product.desc+'\nCódigo de barras: '+product.barcode+'\nFornecedora atual: '+db.suppliers.find(row=>row.id===product.supplierId)?.name+'\nNova fornecedora: '+destination.name+'\nNovo custo: '+money(cost)+'\nModalidade aplicada: '+typeText+'\n\nSomente esta peça disponível será alterada. Código de barras, descrição, tamanho e preço de venda serão preservados. Vendas e lucros históricos não serão alterados.'))return;
+  const {error}=await sb.from('products').update({supplier_id:destination.id,cost,acquisition_type:type,supplier_lot_id:null}).eq('id',productId).eq('supplier_id',selectedSupplierId).eq('status','available');
+  if(error)return reportError(error,'Não foi possível migrar esta peça. Nenhum outro produto foi alterado.');
+  await loadCloud();
+  selectedSupplierId=product.supplierId;
+  supplierPieceFilter='available';
+  renderSuppliers();
+  alert('Peça migrada para '+destination.name+' com custo de '+money(cost)+'. Os dados de etiqueta e os históricos de vendas foram preservados.');
+}
+async function registerSupplierProductReturn(productId){
+  const product=db.products.find(row=>row.id===productId);if(!product)return;
+  if(!confirm('Registrar a devolução de "'+product.desc+'" à fornecedora? A peça sairá do estoque disponível, mas seu cadastro e histórico serão preservados.'))return;
+  const now=new Date(),today=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
+  const raw=prompt('Data da devolução (AAAA-MM-DD):',today);if(raw===null)return;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(raw)||Number.isNaN(new Date(raw+'T12:00:00').getTime()))return alert('Informe uma data válida no formato AAAA-MM-DD.');
+  const notes=prompt('Observação da devolução (opcional):','')||null;
+  const {error}=await sb.rpc('admin_return_supplier_product',{p_product_id:productId,p_returned_at:raw,p_notes:notes});
+  if(error)return reportError(error,'Não foi possível registrar a devolução.');
+  await loadCloud();selectedSupplierId=product.supplierId;renderSuppliers();alert('Devolução registrada. O cadastro do produto e o histórico de vendas foram preservados.');
+}
+
+async function registerSupplierPayment(supplierId){
+  const supplier=db.suppliers.find(row=>row.id===supplierId);if(!supplier)return;
+  const sold=db.sales.flatMap(sale=>sale.items.filter(item=>item.supplierId===supplierId));
+  const due=sold.reduce((sum,item)=>sum+supplierPayable(item),0);
+  const paid=db.supplierPayments.filter(row=>row.supplier_id===supplierId).reduce((sum,row)=>sum+Number(row.amount||0),0);
+  const remaining=Math.max(0,due-paid);if(remaining<=0)return alert('Não há saldo pendente para esta fornecedora.');
+  const raw=prompt('Quanto você pagou para '+supplier.name+'? Saldo pendente: '+money(remaining),remaining.toFixed(2).replace('.',','));if(raw===null)return;
+  const amountText=String(raw).trim();const amount=amountText.includes(',')?Number(amountText.replace(/\./g,'').replace(',','.')):Number(amountText);
+  if(!Number.isFinite(amount)||amount<=0||amount>remaining+0.001)return alert('Informe um valor válido, até '+money(remaining)+'.');
+  const today=new Date(),todayIso=today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
+  const date=prompt('Data do pagamento (AAAA-MM-DD):',todayIso);if(date===null)return;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||Number.isNaN(new Date(date+'T12:00:00').getTime()))return alert('Informe a data no formato AAAA-MM-DD.');
+  const description=prompt('Observação do pagamento (opcional):','')||null;
+  const {error}=await sb.rpc('admin_register_supplier_payment',{p_supplier_id:supplierId,p_amount:amount,p_paid_at:new Date(date+'T12:00:00').toISOString(),p_description:description});
+  if(error)return reportError(error,'Não foi possível registrar o pagamento à fornecedora.');
+  await loadCloud();selectedSupplierId=supplierId;supplierDetailTab='pending';renderSuppliers();alert('Pagamento registrado. O saldo pendente da fornecedora foi atualizado. O pagamento ficou no Histórico de pagamento.');
+}
+async function startLiveSession(){
+  const title=el('liveTitle').value.trim();if(!title)return alert('Dê um nome para esta live.');
+  const active=db.liveSessions.filter(row=>row.status==='open'&&!row.ended_at);
+  if(active.length)return alert('Já existe uma live aberta: '+active[0].title+'. Encerre essa live antes de iniciar outra.');
+  const {error}=await sb.from('live_sessions').insert({title,platform:el('livePlatform').value,status:'open'});if(error)return reportError(error,'Não foi possível iniciar a live.');
+  el('liveTitle').value='';await loadCloud();alert('Live iniciada. As próximas peças bipadas ficarão vinculadas a ela.');
+}
+async function endLiveSession(){
+  const active=db.liveSessions.find(row=>row.status==='open'&&!row.ended_at);
+  if(!active)return alert('Não há live aberta no momento.');
+  if(!confirm('Encerrar a live "'+active.title+'"?'))return;
+  const {error}=await sb.from('live_sessions').update({status:'closed',ended_at:new Date().toISOString()}).eq('id',active.id);
+  if(error)return reportError(error,'Não foi possível encerrar a live.');
+  await loadCloud();alert('Live encerrada. O resultado dela ficará disponível na aba Lucros e resultados.');
+}
+function renderLiveSessionControls(){
+  const active=db.liveSessions.find(row=>row.status==='open'&&!row.ended_at);
+  const label=active?'<div class="note"><b>Live em andamento:</b> '+esc(active.title)+' • '+esc(active.platform||'Plataforma não informada')+' • iniciada em '+new Date(active.started_at).toLocaleString('pt-BR')+'</div>':'<div class="note">Nenhuma live em andamento. Inicie uma live antes de começar as vendas para separar o resultado por transmissão.</div>';
+  el('liveSessionControls').innerHTML=label;
+}
+function renderResults(){
+  const mode=el('reportMode')?.value||'month';
+  const monthField=el('reportMonthField'),weekField=el('reportWeekField'),liveField=el('reportLiveField');
+  if(!monthField)return;
+  monthField.style.display=mode==='month'?'block':'none';weekField.style.display=mode==='week'?'block':'none';liveField.style.display=mode==='live'?'block':'none';
+  const today=new Date(),todayIso=today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
+  if(!el('reportMonth').value)el('reportMonth').value=todayIso.slice(0,7);
+  if(!el('reportWeekDate').value)el('reportWeekDate').value=todayIso;
+  const liveSelect=el('reportLiveSession'),selectedLive=liveSelect.value;
+  liveSelect.innerHTML='<option value="">Selecione uma live</option>'+db.liveSessions.map(row=>'<option value="'+row.id+'">'+esc(row.title)+' • '+new Date(row.started_at).toLocaleDateString('pt-BR')+' • '+esc(row.platform||'')+'</option>').join('');
+  if(db.liveSessions.some(row=>row.id===selectedLive))liveSelect.value=selectedLive;
+  let start=null,end=null,liveId=null;
+  if(mode==='month'){
+    const value=el('reportMonth').value;if(value){start=new Date(value+'-01T00:00:00');end=new Date(start);end.setMonth(end.getMonth()+1);}
+  }else if(mode==='week'){
+    const value=el('reportWeekDate').value;if(value){start=new Date(value+'T00:00:00');const day=(start.getDay()+6)%7;start.setDate(start.getDate()-day);end=new Date(start);end.setDate(end.getDate()+7);}
+  }else{liveId=liveSelect.value;}
+  let selectedSales=db.sales;
+  if(mode==='month'||mode==='week'){
+    if(!start||!end){el('reportSummary').innerHTML='';el('reportDetails').innerHTML='';return;}
+    selectedSales=db.sales.filter(sale=>sale.closedAt&&new Date(sale.closedAt)>=start&&new Date(sale.closedAt)<end);
+  }else if(liveId){selectedSales=db.sales.filter(sale=>sale.items.some(item=>item.liveSessionId===liveId));}
+  else selectedSales=[];
+  let revenue=0,cost=0,received=0,commissionShareTotal=0,commissionExtraTotal=0;const detailRows=[];
+  for(const sale of selectedSales){
+    const bagGross=sale.items.reduce((sum,item)=>sum+item.price,0);
+    const items=mode==='live'?sale.items.filter(item=>item.liveSessionId===liveId):sale.items;
+    const chosenGross=items.reduce((sum,item)=>sum+item.price,0);
+    const discountShare=bagGross>0?sale.discount*(chosenGross/bagGross):0;
+    const net=chosenGross-discountShare;
+    const itemCost=items.reduce((sum,item)=>sum+(item.acquisitionType==='commission'?supplierPayable(item):Number(item.cost||0)),0);
+    const commissionItems=items.filter(item=>item.acquisitionType==='commission');
+    const commissionShare=commissionItems.reduce((sum,item)=>sum+brechoCommissionShare(item),0);
+    const commissionExtra=commissionItems.reduce((sum,item)=>{const allocatedDiscount=bagGross>0?sale.discount*(item.price/bagGross):0;return sum+(Number(item.price||0)-allocatedDiscount-Number(item.cost||0));},0);
+    commissionShareTotal+=commissionShare;commissionExtraTotal+=commissionExtra;
+    revenue+=net;cost+=itemCost;
+    const customer=db.clients.find(row=>row.id===sale.customerId);
+    detailRows.push('<div class="statline"><span><b>'+esc(customer?.name||'Cliente')+'</b><br><small>'+items.length+' peça(s) • '+(sale.closedAt?new Date(sale.closedAt).toLocaleDateString('pt-BR'):'Data não informada')+'</small></span><span style="text-align:right"><b>'+money(net)+'</b><br><small>Custo/repasse '+money(itemCost)+(commissionItems.length?' • Parte do brechó nas comissões '+money(commissionShare)+' • Ganho adicional nas vendas por comissão '+money(commissionExtra):'')+'</small></span></div>');
+    const paidRows=db.payments.filter(payment=>payment.bag_id===sale.id&&payment.status==='paid'&&!payment.superseded_at);
+    const paidValue=paidRows.reduce((sum,payment)=>sum+Number(payment.base_amount??payment.amount??0),0);
+    if(mode==='live')received+=bagGross>0?paidValue*(chosenGross/bagGross):0;
+  }
+  if(mode!=='live'&&start&&end){
+    received=db.payments.filter(payment=>payment.status==='paid'&&!payment.superseded_at&&payment.paid_at&&new Date(payment.paid_at)>=start&&new Date(payment.paid_at)<end).reduce((sum,payment)=>sum+Number(payment.base_amount??payment.amount??0),0);
+  }
+  const profit=revenue-cost;
+  const cards=[['Vendas líquidas',revenue],['Custo / repasse',cost],['Parte do brechó nas comissões',commissionShareTotal],['Lucro bruto',profit],['Recebido',received]];
+  el('reportSummary').innerHTML=cards.map(([label,value])=>label==='Parte do brechó nas comissões'?'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong><small style="display:block;color:var(--muted);margin-top:5px">Ganho adicional nas vendas por comissão: <b>'+money(commissionExtraTotal)+'</b></small></div>':'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong></div>').join('');
+  el('reportDetails').innerHTML='<h3>Vendas do período ('+selectedSales.length+')</h3>'+(detailRows.join('')||'<div class="empty">'+(mode==='live'&&!liveId?'Selecione uma live para consultar o resultado.':'Nenhuma venda concluída neste período.')+'</div>');
+}
+
+function renderProducts(){
+  const query=(el('productSearch')?.value||'').trim().toLocaleLowerCase('pt-BR');
+  const products=db.products.filter(p=>!query||String(p.desc||'').toLocaleLowerCase('pt-BR').includes(query)||String(p.barcode||'').toLocaleLowerCase('pt-BR').includes(query)||String(p.short||'').toLocaleLowerCase('pt-BR').includes(query));
+  el('productList').innerHTML=products.map(p=>`<div class="statline"><span><b>${esc(p.desc)}</b> <small>• ${esc(p.short)} • ${esc(p.barcode)}</small><br><small>${esc(typeLabel(p.type))} • ${esc(p.supplier||'Sem fornecedora')} • Custo ${money(p.cost)}</small><br><b>${money(p.price)}</b> <span class="pill">${esc(p.status)}</span></span><div class="row"><button class="secondary" onclick="editProduct('${esc(p.id)}')">Editar</button><button class="secondary" onclick="label('${esc(p.id)}')">Etiqueta</button>${p.status==='Disponível' ? `<button class="danger" onclick="deleteProduct('${esc(p.id)}')">Excluir</button>` : ''}</div></div>`).join('')||(query?'<div class="empty">Nenhum produto encontrado com esse nome ou código.</div>':'<div class="empty">Nenhum produto cadastrado.</div>');
+}
+async function editProduct(productId){
+  const product=db.products.find(p=>p.id===productId);if(!product)return alert('Produto não encontrado.');
+  const description=prompt('Descrição do produto:',product.desc||'');if(description===null)return;
+  if(!description.trim())return alert('A descrição não pode ficar vazia.');
+  const size=prompt('Tamanho:',product.size||'');if(size===null)return;
+  const priceText=prompt('Valor de venda (R$):',Number(product.price||0).toFixed(2).replace('.',','));if(priceText===null)return;
+  const price=parseMoneyInput(priceText);if(!Number.isFinite(price)||price<=0)return alert('Informe um valor de venda válido.');
+  const {error}=await sb.from('products').update({description:description.trim(),size:size.trim()||null,sale_price:price}).eq('id',productId);
+  if(error)return reportError(error,'Não foi possível editar o produto.');
+  await loadCloud();alert('Produto atualizado. Os dados já lançados em sacolinhas e vendas anteriores foram preservados.');
+}
+async function deleteProduct(productId){
+  const product=db.products.find(p=>p.id===productId);
+  if(!product)return alert('Produto não encontrado.');
+  if(product.status!=='Disponível')return alert('Somente produtos disponíveis, ainda não vendidos ou reservados, podem ser excluídos.');
+  const {data:linkedItems,error:checkError}=await sb.from('bag_items').select('id,status').eq('product_id',productId).limit(1);
+  if(checkError)return reportError(checkError,'Não foi possível verificar o histórico deste produto.');
+  if(linkedItems?.length)return alert('Este produto já está vinculado a uma sacolinha ou venda. Para preservar o histórico, ele não pode ser excluído.');
+  if(product.supplierLotId){
+    if(!confirm('Retirar "'+product.desc+'" do estoque? Como esta peça pertence a um lote de fornecedora, o cadastro será preservado como baixado para não alterar a quantidade original do lote.'))return;
+    const {error:moveError}=await sb.from('product_movements').insert({product_id:productId,movement_type:'removed',description:'Peça retirada do estoque pelo painel administrativo'});
+    if(moveError)return reportError(moveError,'Não foi possível registrar a baixa da peça.');
+    const {error:updateError}=await sb.from('products').update({status:'removed'}).eq('id',productId);
+    if(updateError)return reportError(updateError,'Não foi possível baixar a peça.');
+    await loadCloud();alert('Peça baixada. O registro foi preservado no lote da fornecedora.');return;
+  }
+  if(!confirm('Excluir definitivamente "'+product.desc+'"? Ele será removido do cadastro e esta ação não pode ser desfeita.'))return;
+  const {error:movementError}=await sb.from('product_movements').delete().eq('product_id',productId);
+  if(movementError)return reportError(movementError,'Não foi possível remover o histórico de movimentações do produto.');
+  const {error:barcodeError}=await sb.from('barcode_history').delete().eq('product_id',productId);
+  if(barcodeError)return reportError(barcodeError,'Não foi possível remover o histórico do código de barras.');
+  const {error}=await sb.from('products').delete().eq('id',productId).eq('status','available');
+  if(error)return reportError(error,'Não foi possível excluir o produto.');
+  await loadCloud();
+  alert('Produto excluído. Ele não aparece mais no cadastro nem fica vinculado à fornecedora.');
+}
+function renderStock(){
+  el('stockList').innerHTML=db.products.map(p=>`<div class="statline"><span>${esc(p.desc)} <small>(${esc(p.short)})</small></span><span class="pill">${esc(p.status)}</span></div>`).join('')||'<div class="empty">Estoque vazio.</div>';
+}
+function filterLiveClients(){
+  const query=(el('liveClientSearch')?.value||'').trim().toLocaleLowerCase('pt-BR');
+  const selected=el('liveClient').value;
+  const matches=db.clients.filter(c=>!query||String(c.name||'').toLocaleLowerCase('pt-BR').includes(query));
+  el('liveClient').innerHTML='<option value="">Selecione uma cliente ('+matches.length+')</option>'+matches.map(c=>`<option value="${c.id}">${esc(c.name)} — ${esc(c.phone)}</option>`).join('');
+  if(matches.some(c=>c.id===selected))el('liveClient').value=selected;
+  else if(selected)renderCart();
+}
+function renderSelectors(){
+  const ss=el('pSupplier').value;
+  el('pSupplier').innerHTML='<option value="">Sem fornecedora</option>'+db.suppliers.filter(s=>s.active).map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  if(db.suppliers.some(s=>s.id===ss&&s.active))el('pSupplier').value=ss;
+  filterLiveClients();
+}
+function renderCart(){
+  const cid=el('liveClient').value;if(!cid){el('cart').innerHTML='<div class="empty">Selecione uma cliente para visualizar a sacolinha.</div>';return;}
+  const items=db.bags[cid]||[],meta=db.bagMeta[cid];let subtotal=0;
+  const clearButton=items.length?'<button class="danger" style="margin:8px 0" onclick="clearOpenBag(\''+cid+'\')">Esvaziar sacolinha</button>':'';
+  const rows=clearButton+items.map(item=>{subtotal+=Number(item.price||0);const detail=item.itemDiscount>0?`<small>${esc(item.size)} • <s>${money(item.originalPrice)}</s> • Desconto ${money(item.itemDiscount)} • <b>${money(item.price)}</b></small>`:`<small>${esc(item.size)} • ${money(item.price)}</small>`;return `<div class="statline"><span>${esc(item.description)}<br>${detail}</span><button class="danger" onclick="removeBagItem('${cid}','${item.id}')">Remover</button></div>`;}).join('');
+  const discount=Number(meta?.discount||0),total=Math.max(0,subtotal-discount),first=meta?.firstPayment;
+  const paidCredit=first?.status==='paid'?Number(first.base_amount||0):0;
+  const balance=Math.max(0,total-paidCredit-Number(meta?.balancePaid||0)),balancePayment=meta?.balancePayment;
+  const bagPayments=(db.payments||[]).filter(p=>p.bag_id===meta?.id).sort((a,b)=>new Date(b.created_at||0)-new Date(a.created_at||0));
+  const paidTotal=bagPayments.filter(p=>p.status==='paid'&&!p.superseded_at).reduce((sum,p)=>sum+Number(p.base_amount??p.amount??0),0);
+  const pendingTotal=bagPayments.filter(p=>p.status==='pending'&&!p.superseded_at).reduce((sum,p)=>sum+Number(p.amount||0),0);
+  const paymentRows=bagPayments.map(p=>{
+    const statusLabels={paid:'Pago e aprovado',pending:'Pendente',failed:'Não aprovado',cancelled:'Cancelado',refunded:'Estornado'};
+    const purposeLabels={first_item:'Primeira peça',bag_balance:'Saldo da sacolinha'};
+    const methodLabels={pix:'Pix',card:'Cartão',cash:'Dinheiro',manual:'Registro manual'};
+    const statusLabel=p.superseded_at&&p.status==='pending'?'Link substituído — não utilizar':p.superseded_at&&p.status==='paid'?'Link antigo pago — conferir recebimento':(statusLabels[p.status]||String(p.status||'Status não informado'));
+    const dateValue=p.paid_at||p.created_at;
+    const dateLabel=dateValue?new Date(dateValue).toLocaleString('pt-BR'):'Data não informada';
+    return `<div class="statline"><span><b>${esc(purposeLabels[p.purpose]||p.purpose||'Pagamento')}</b><br><small>${esc(methodLabels[p.method]||p.method||'Forma não informada')} • ${dateLabel}</small>${p.due_at&&p.status==='pending'?'<br><small>Vencimento: '+new Date(p.due_at).toLocaleString('pt-BR')+'</small>':''}</span><span style="text-align:right"><b>${money(p.amount)}</b><br><span class="pill">${esc(statusLabel)}</span>${p.status==='paid'&&Number(p.base_amount||0)!==Number(p.amount||0)?'<br><small>Valor considerado: '+money(p.base_amount)+'</small>':''}</span></div>`;
+  }).join('')||'<div class="empty">Nenhum pagamento registrado nesta sacolinha.</div>';
+  const paymentHistory=`<div class="note"><b>Resumo financeiro</b><br>Total confirmado: <b>${money(paidTotal)}</b><br>Valor aguardando pagamento: <b>${money(pendingTotal)}</b></div><div class="card" style="padding:12px;margin:10px 0"><b>Histórico de pagamentos</b>${paymentRows}</div>`;
+  let firstPanel='';
+  const customer=db.clients.find(c=>c.id===cid);
+  const testCustomerName=(customer?.name||'').trim().toLowerCase();
+  const isTestCustomer=testCustomerName==='jilo maria'||testCustomerName==='teste retirada link - não pagar';
+  if(isTestCustomer){
+    if(items.length===1&&(!first||first.status==='failed')){
+      firstPanel=`<div class="note"><b>Ambiente de TESTE — Mercado Pago.</b><br>Esta sacolinha é exclusiva para testes. Nenhuma cobrança real será enviada.<div class="formgrid"><div class="field"><label for="testFirstPayMethod">Forma de pagamento</label><select id="testFirstPayMethod"><option value="pix">Pix</option><option value="card">Cartão de crédito</option></select></div></div><button onclick="createTestFirstItemCheckout('${cid}')">Gerar checkout de TESTE</button></div>`;
+    }else if(first?.environment==='test'&&first.status==='pending'){
+      firstPanel=`<div class="note"><b>Link anterior pendente — não será necessário utilizá-lo se o pagamento foi feito por fora.</b><br>Total do link: ${money(first.amount)}<br><button class="secondary" onclick="openTestCheckout('${cid}')">Abrir checkout de TESTE novamente</button><br><br>Se você já recebeu o valor por Pix, dinheiro ou cartão fora do sistema, registre abaixo para concluir a compra.<br><button onclick="registerExternalBagPayment('${cid}')">Pagamento recebido por fora — registrar e finalizar</button></div>`;
+    }else if(first?.environment==='test'&&first.status==='paid'){
+      firstPanel=`<div class="note"><b>Pagamento de TESTE aprovado.</b><br>Crédito de teste: ${money(first.base_amount)}<br>As próximas peças estão liberadas nesta sacolinha de teste.</div>`;
+
+    }else{
+      firstPanel='<div class="note"><b>Sacolinha reservada para testes.</b><br>Não gere cobranças de produção para esta cliente.</div>';
+    }
+  }else if(meta?.firstPaymentCombinedAt&&meta?.firstPaymentCombinedScope===currentPaymentCombinedScope()&&first?.status!=='paid'){
+    firstPanel='<div class="note"><b>Pagamento combinado autorizado pela Garimpeira.</b><br>A cliente está liberada para continuar comprando. O combinado não representa pagamento recebido.</div>';
+    if(balance>0)firstPanel+='<div class="note"><b>Valor ainda a receber: '+money(balance)+'</b><br>Depois de conferir o Pix ou outro pagamento fora do sistema, registre o recebimento para finalizar a sacolinha.<br><button onclick="registerExternalBagPayment(\''+cid+'\')">Pagamento concluído externamente e finalizar</button> <button class="secondary" onclick="sendLiveBagInvoice(\''+cid+'\')">Enviar comanda da live</button></div>';
+  }else if(first?.status!=='paid'&&first?.status!=='pending'&&(!currentPaymentCombinedScope()||meta?.firstPaymentCombinedScope!==currentPaymentCombinedScope())){
+    firstPanel=`<div class="note"><b>Primeira peça: pagamento obrigatório.</b><br>A cliente recebe a orientação automática e deve pagar esta peça para continuar comprando. Se você combinar o pagamento para depois, autorize abaixo.<div class="formgrid"><div class="field"><label for="firstPayMethod">Forma de pagamento</label><select id="firstPayMethod"><option value="pix">Pix</option><option value="card">Cartão de crédito</option></select></div></div><button onclick="createFirstItemCheckout('${cid}')">Gerar link da primeira peça e abrir WhatsApp</button> <button class="secondary" onclick="setFirstPaymentCombined('${cid}')" ${currentPaymentCombinedScope()?'':'disabled'}>Autorizar pagamento combinado</button> <button class="secondary" onclick="sendFirstItemPixCharge('${cid}')">Cobrar primeira peça</button></div>`;
+  }else if(first?.status==='pending'){
+    firstPanel=`<div class="note"><b>Link da primeira peça pendente.</b><br>A cliente ainda não pagou. Você pode reenviar o link ou, se preferir permitir que ela continue comprando e pague depois, conceda pagamento combinado. Essa autorização não registra recebimento e invalida o link pendente no controle do sistema.<br><a href="https://wa.me/${normalizeWhatsapp(customer?.phone)}?text=${encodeURIComponent(firstPaymentMessage(customer,first))}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px 14px;border-radius:9px;background:#64765b;color:#fff;text-decoration:none;font-weight:600">Abrir WhatsApp com o link novamente</a><br><br><button onclick="setFirstPaymentCombined('${cid}')" ${currentPaymentCombinedScope()?'':'disabled'}>Conceder continuação da compra — pagamento combinado</button> <button class="secondary" onclick="sendFirstItemPixCharge('${cid}')">Cobrar primeira peça</button><br><br><button class="secondary" onclick="registerExternalBagPayment('${cid}')">Pagamento recebido por fora — registrar e finalizar</button></div>`;
+  }else if(first?.status==='paid'){
+    firstPanel=`<div class="note"><b>Primeira peça paga e aprovada.</b><br>Crédito da peça já pago: ${money(first.base_amount)} • Taxa de processamento já paga: ${money(first.fee_amount)}<br>As próximas peças estão liberadas. Saldo das peças: ${money(balance)}.</div>`;
+    if(meta?.lateSupersededPayments?.length){
+      firstPanel+=`<div class="note"><b>Atenção: um link antigo foi pago depois de substituído.</b><br>Confira esse recebimento manualmente antes de gerar outra cobrança. O sistema não vai cobrar novamente até essa conferência.</div>`;
+    }else if(balance>0&&balancePayment?.status==='pending'){
+      firstPanel+=`<div class="note"><b>Cobrança Pix do saldo enviada, aguardando aprovação.</b><br>Valor do Pix: ${money(balancePayment.amount)}<br>Vencimento: ${balancePayment.due_at?new Date(balancePayment.due_at).toLocaleString('pt-BR'):'15h do próximo dia'}<br><button class="secondary" onclick="sendBagBalanceWhatsApp('${cid}')">Abrir WhatsApp com a cobrança novamente</button></div>`;
+    }else if(balance>0){
+      firstPanel+=`<div class="note"><b>Saldo restante das peças: ${money(balance)}</b>${Number(meta?.balancePaid||0)>0?'<br>Pagamentos adicionais já conferidos: '+money(meta.balancePaid):''}<br>Envie a cobrança diretamente pelo WhatsApp. Depois de conferir o recebimento, registre abaixo.<br><button onclick="registerExternalBagPayment('${cid}')">Pagamento concluído externamente e finalizar</button> <button class="secondary" onclick="sendLiveBagInvoice('${cid}')">Enviar comanda da live</button></div>`;
+    }else{
+      firstPanel+=`<div class="note">A sacolinha já está totalmente quitada. Todos os pagamentos foram conferidos.</div>`;
+    }
+  }else if(first?.status==='failed'||first?.status==='cancelled'){
+    firstPanel=`<div class="note">A cobrança anterior não foi concluída. Gere um novo link ou autorize pagamento combinado.</div><div class="formgrid"><div class="field"><label for="firstPayMethod">Forma de pagamento</label><select id="firstPayMethod"><option value="pix">Pix</option><option value="card">Cartão de crédito</option></select></div></div><button onclick="createFirstItemCheckout('${cid}')">Gerar novo link da primeira peça</button> <button class="secondary" onclick="setFirstPaymentCombined('${cid}')" ${currentPaymentCombinedScope()?'':'disabled'}>Autorizar pagamento combinado</button> <button class="secondary" onclick="sendFirstItemPixCharge('${cid}')">Cobrar primeira peça</button>`;
+  }
+  if(!currentPaymentCombinedScope()&&first?.status!=='paid')firstPanel+='<div class="note">Para liberar pagamento combinado, primeiro inicie a live no controle acima. A autorização ficará válida somente para essa live.</div>';
+  el('cart').innerHTML=(rows||'<div class="empty">Esta sacolinha está vazia.</div>')+
+    `<div class="statline"><span>Subtotal</span><b>${money(subtotal)}</b></div><div class="statline"><span>Desconto administrativo</span><b>${money(discount)}</b></div><div class="statline"><b>Total das peças</b><b>${money(total)}</b></div>`+
+    paymentHistory+
+    firstPanel+
+    (meta?`<div class="row" style="margin-top:12px"><button class="secondary" onclick="setBagDiscount('${cid}')">Conceder / alterar desconto</button><button onclick="closeBag('${cid}')" ${items.length&&(total===0||(first?.status==='paid'&&balance===0))?'':'disabled'}>Finalizar sacolinha quitada</button></div>`:'');
+}
+function customerFirstName(customer){
+  return String(customer?.name||'').trim().split(/\s+/)[0]||'';
+}
+function sendLiveBagInvoice(customerId){
+  const customer=db.clients.find(row=>row.id===customerId);
+  const items=db.bags[customerId]||[];
+  const meta=db.bagMeta[customerId];
+  if(!customer?.phone)return alert('Cadastre o telefone/WhatsApp da cliente antes de enviar a comanda.');
+  if(!items.length||!meta?.id)return alert('Esta sacolinha não possui peças para cobrar.');
+  const subtotal=items.reduce((sum,item)=>sum+Number(item.price||0),0);
+  const discount=Number(meta.discount||0);
+  const total=Math.max(0,subtotal-discount);
+  const lines=items.map(item=>item.description+(item.size?' — '+item.size:'')+' — '+money(item.price));
+  const settings=db.paymentSettings||{};
+  const pixKey=settings.pix_key||el('pixKey')?.value||'';
+  const keyType=settings.pix_key_type||el('pixKeyType')?.value||'';
+  const provider=settings.pix_provider||el('pixProvider')?.value||'';
+  const receiver=settings.pix_receiver||el('pixReceiver')?.value||'';
+  if(!pixKey)return alert('Cadastre sua chave Pix na aba Pagamentos antes de enviar a comanda.');
+  const firstName=customerFirstName(customer);
+  const message='Oi'+(firstName?', '+firstName:'')+'! 🤍 Segue a comanda da sua live na Garimpeira de Cabide:\n\n'+lines.join('\n')+'\n\nSubtotal: '+money(subtotal)+(discount>0?'\nDesconto: -'+money(discount):'')+'\n*TOTAL A PAGAR: '+money(total)+'*\n\n*Dados para pagamento via Pix*\nChave ('+keyType+'): '+pixKey+(provider?'\nInstituição: '+provider:'')+(receiver?'\nTitular: '+receiver:'')+'\n\nDepois de realizar o Pix, por favor, envie o comprovante por aqui. Assim que confirmarmos o recebimento, atualizaremos sua sacolinha e você poderá solicitar a entrega. 💚';
+  window.open('https://wa.me/'+normalizeWhatsapp(customer.phone)+'?text='+encodeURIComponent(message),'_blank');
+}
+function normalizeWhatsapp(phone){
+  let digits=String(phone||'').replace(/\D/g,'');
+  if(digits.startsWith('55'))return digits;
+  return digits.length===10||digits.length===11?'55'+digits:digits;
+}
+function firstPaymentMessage(customer,first){
+  return 'Oi'+(customerFirstName(customer)?', '+customerFirstName(customer):'')+'! 🤍 Sua primeira peça está reservada. Para confirmar, é só realizar o pagamento pelo link abaixo. Assim que o pagamento for aprovado, você já pode voltar à live e continuar suas compras. 🛍️\n\n'+first.checkout_url;
+}
+function openWhatsAppMessage(phone,message){
+  const url='https://wa.me/'+normalizeWhatsapp(phone)+'?text='+encodeURIComponent(message);
+  const link=document.createElement('a');
+  link.href=url;
+  link.target='_blank';
+  link.rel='noopener noreferrer';
+  link.style.display='none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+function sendFirstPaymentWhatsApp(customerId){
+  const meta=db.bagMeta[customerId],first=meta?.firstPayment,customer=db.clients.find(c=>c.id===customerId);
+  if(!first?.checkout_url)return alert('Não encontrei o link da primeira peça. Confira se a cobrança foi criada e tente atualizar o painel.');
+  if(!customer?.phone)return alert('Cadastre o telefone/WhatsApp da cliente antes de enviar a cobrança.');
+  openWhatsAppMessage(customer.phone,firstPaymentMessage(customer,first));
+}
+function sendFirstItemPixCharge(customerId){
+  const customer=db.clients.find(c=>c.id===customerId);
+  const items=db.bags[customerId]||[];
+  if(!customer?.phone)return alert('Cadastre o telefone/WhatsApp da cliente antes de enviar a cobrança.');
+  if(!items.length)return alert('Não encontrei a primeira peça reservada nesta sacolinha.');
+  const firstName=customerFirstName(customer);
+  const message='Oi'+(firstName?', '+firstName:'')+'! 🤍\n\nPara continuar comprando em nossas lives, você precisa fazer o pagamento da sua primeira peça.\n\n*Pix celular:* 11 91612-0633\n*Banco:* PicPay\n*Beneficiário:* Gabriela\n\nApós isso, volte à live e avise que foi feito o pagamento da primeira peça. 💚';
+  openWhatsAppMessage(customer.phone,message);
+}
+function openTestCheckout(customerId){
+  const first=db.bagMeta[customerId]?.firstPayment;
+  if(first?.environment!=='test'||!first?.checkout_url)return alert('Não encontrei um checkout de teste pendente.');
+  window.open(first.checkout_url,'_blank','noopener');
+}
+async function createTestFirstItemCheckout(customerId){
+  const meta=db.bagMeta[customerId],method=el('testFirstPayMethod')?.value;
+  if(!meta?.id)return alert('Não encontrei a sacolinha de teste.');
+  if(!['pix','card'].includes(method))return alert('Escolha Pix ou cartão.');
+  const checkoutWindow=window.open('about:blank','_blank');
+  const {data,error}=await sb.functions.invoke('admin-create-test-first-item-checkout',{body:{bag_id:meta.id,method}});
+  if(error||data?.error||!data?.init_point){
+    if(checkoutWindow)checkoutWindow.close();
+    return alert(data?.error||error?.message||'Não foi possível gerar o checkout de teste.');
+  }
+  await loadCloud();
+  const fresh=db.bagMeta[customerId]?.firstPayment;
+  const url=fresh?.environment==='test'&&fresh?.checkout_url?fresh.checkout_url:data.init_point;
+  if(checkoutWindow)checkoutWindow.location.href=url;
+  else window.open(url,'_blank','noopener');
+}
+async function createFirstItemCheckout(customerId){
+  const meta=db.bagMeta[customerId],customer=db.clients.find(c=>c.id===customerId),method=el('firstPayMethod')?.value;
+  if(!meta?.id||!customer)return alert('Não encontrei a sacolinha ou a cliente.');
+  if(!customer.phone)return alert('Cadastre o WhatsApp da cliente antes de enviar a cobrança.');
+  if(!['pix','card'].includes(method))return alert('Escolha Pix ou cartão.');
+  if(method==='card'&&!(Number(db.paymentSettings?.card_fee_percent)>0))return alert('Configure a taxa efetiva do cartão na aba Pagamentos antes de gerar a cobrança.');
+  const wa=window.open('about:blank','_blank');
+  const {data,error}=await sb.functions.invoke('admin-create-first-item-checkout',{body:{bag_id:meta.id,method}});
+  if(error||data?.error||!data?.init_point){if(wa)wa.close();return alert(data?.error||error?.message||'Não foi possível gerar a cobrança.');}
+  await loadCloud();
+  const fresh=db.bagMeta[customerId]?.firstPayment;
+  if(!fresh?.checkout_url){if(wa)wa.close();return alert('O link foi criado, mas não apareceu no painel. Atualize e confira a cobrança antes de enviar.');}
+  const message=firstPaymentMessage(customer,fresh);
+  if(wa)wa.location.href='https://wa.me/'+normalizeWhatsapp(customer.phone)+'?text='+encodeURIComponent(message);
+  else alert('Cobrança criada. Link: '+fresh.checkout_url+'\nAbra o WhatsApp da cliente e envie manualmente.');
+}
+function parseMoneyInput(value){const s=String(value).trim().replaceAll(' ','');return Number(s.includes(',')?s.split('.').join('').replace(',','.'):s);}
+async function setBagDiscount(customerId){
+  const meta=db.bagMeta[customerId];if(!meta)return alert('Esta cliente ainda não possui sacolinha aberta.');
+  if(meta.balancePayment?.status==='pending')return alert('Existe uma cobrança do saldo pendente. Aguarde a confirmação antes de alterar o desconto.');
+  const subtotal=(db.bags[customerId]||[]).reduce((sum,item)=>sum+Number(item.price||0),0);
+  const mode=prompt('Como deseja conceder o desconto? Digite R para valor em reais ou % para percentual:','R');if(mode===null)return;
+  const raw=prompt(mode.trim()==='%'?'Informe o percentual de desconto (ex.: 10):':'Informe o desconto em reais (ex.: 10,00).',String(meta.discount||0).replace('.',','));if(raw===null)return;
+  const value=parseMoneyInput(raw);
+  if(!Number.isFinite(value)||value<0)return alert('Informe um desconto válido.');
+  const amount=mode.trim()==='%'?Math.round(subtotal*value)/100:Math.round(value*100)/100;
+  if(amount>subtotal)return alert('O desconto não pode ultrapassar o subtotal.');
+  const reason=prompt('Motivo do desconto (opcional):',meta.reason||'');if(reason===null)return;
+  const {error}=await sb.rpc('admin_set_bag_discount',{p_bag_id:meta.id,p_discount_amount:amount,p_reason:reason.trim()||null});
+  if(error)return reportError(error,'Não foi possível registrar o desconto.');
+  await loadCloud();alert('Desconto administrativo registrado: '+money(amount)+'.');
+}
+function currentPaymentCombinedScope(){const active=db.liveSessions.find(row=>row.status==='open'&&!row.ended_at);return active?'live:'+active.id:null;}
+async function setFirstPaymentCombined(customerId){
+ const meta=db.bagMeta[customerId],items=db.bags[customerId]||[];
+ if(!currentPaymentCombinedScope())return alert('Inicie a live no PDV antes de autorizar pagamento combinado. A autorização vale somente para a live aberta.');
+ if(!meta?.id||!items.length)return alert('Adicione a primeira peça antes de autorizar pagamento combinado.');
+ if(meta.firstPayment?.status==='paid')return alert('A primeira peça já está paga.');
+ if(!confirm('Autorizar pagamento combinado para esta cliente? Ela poderá continuar comprando sem que o sistema registre a primeira peça como paga.'))return;
+ const {error}=await sb.rpc('admin_set_first_payment_combined',{p_bag_id:meta.id});
+ if(error)return reportError(error,'Não foi possível autorizar o pagamento combinado.');
+ await loadCloud();alert('Pagamento combinado autorizado. A cliente já pode continuar comprando.');
+}
+async function registerExternalBagPayment(customerId){
+ const meta=db.bagMeta[customerId],items=db.bags[customerId]||[];
+ if(!meta?.id||!items.length)return alert('Não encontrei uma sacolinha aberta com peças.');
+ const subtotal=items.reduce((sum,item)=>sum+Number(item.price||0),0),total=Math.max(0,subtotal-Number(meta.discount||0));
+ const firstPaid=meta.firstPayment?.status==='paid'?Number(meta.firstPayment.base_amount||0):0;
+ const due=Math.max(0,total-firstPaid-Number(meta.balancePaid||0));if(due<=0)return alert('Esta sacolinha já está quitada.');
+ const rawMethod=prompt('Forma recebida: digite PIX, CARTAO ou DINHEIRO.','PIX');if(rawMethod===null)return;
+ const key=rawMethod.trim().toLocaleLowerCase('pt-BR'),method=key==='pix'?'pix':(key==='cartao'||key==='cartão')?'card':key==='dinheiro'?'cash':null;
+ if(!method)return alert('Forma inválida. Use PIX, CARTAO ou DINHEIRO.');
+ const rawAmount=prompt('Confirme o valor recebido. Para finalizar, precisa quitar exatamente '+money(due)+'.',due.toFixed(2).replace('.',','));if(rawAmount===null)return;
+ const amount=parseMoneyInput(rawAmount);if(!Number.isFinite(amount)||amount<=0)return alert('Informe um valor válido.');
+ if(Math.round(amount*100)!==Math.round(due*100))return alert('O valor precisa ser exatamente '+money(due)+'. Pagamentos parciais não finalizam a sacolinha.');
+ if(!confirm('Confirma que recebeu '+money(due)+' por '+(method==='pix'?'Pix':method==='card'?'cartão':'dinheiro')+' fora do Garimpeira PDV? Ao confirmar, o pagamento será registrado, o estoque será baixado e a sacolinha será finalizada.'))return;
+ const {error}=await sb.rpc('admin_register_external_bag_payment',{p_bag_id:meta.id,p_amount:amount,p_method:method});
+ if(error)return reportError(error,'Não foi possível registrar o pagamento externo.');
+ await loadCloud();alert('Pagamento externo registrado e sacolinha finalizada. Estoque e histórico atualizados.');
+}
+
+async function closeBag(customerId){
+  const meta=db.bagMeta[customerId],items=db.bags[customerId]||[];
+  if(!meta||!items.length)return alert('A sacolinha está vazia.');
+  if(meta.balancePayment?.status==='pending')return alert('Existe uma cobrança Pix do saldo aguardando aprovação.');
+  const subtotal=items.reduce((sum,item)=>sum+Number(item.price||0),0);
+  const total=Math.max(0,subtotal-Number(meta.discount||0));
+  if(total>0&&meta.firstPayment?.status!=='paid')return alert('A primeira peça precisa estar paga e aprovada antes do fechamento.');
+  const firstPaid=Number(meta.firstPayment?.base_amount||0);
+  const remaining=Math.max(0,total-firstPaid-Number(meta.balancePaid||0));
+  if(remaining>0)return alert('Ainda existe saldo pendente de '+money(remaining)+'. Envie a cobrança diretamente pelo WhatsApp e registre o pagamento externo depois de conferir o recebimento.');
+  if(!confirm(total===0?'O total da sacolinha está zerado pelo desconto administrativo. Deseja finalizar esta sacolinha sem registrar pagamento?':'A primeira peça e todos os pagamentos adicionais já foram confirmados. Deseja finalizar esta sacolinha?'))return;
+  const {error}=await sb.rpc('admin_close_bag',{p_bag_id:meta.id,p_method:'pix',p_pix_amount:0,p_card_amount:0});
+  if(error)return reportError(error,'Não foi possível finalizar a sacolinha.');
+  await loadCloud();alert('Sacolinha finalizada.');
+}
+function renderBags(){
+  el('bagList').innerHTML=Object.entries(db.bags).filter(([,items])=>items.length).map(([cid,items])=>{
+    const customer=db.clients.find(c=>c.id===cid);const total=items.reduce((sum,i)=>sum+Number(i.price||0),0);
+    const meta=db.bagMeta[cid];const finalTotal=Math.max(0,total-Number(meta?.discount||0));
+    const request=db.closeRequests[meta?.id];const payLabel=request?.payment_method==='pix'?'Pix':request?.payment_method==='card'?'Cartão':request?.payment_method==='mixed'?'Pix + cartão':'';
+    return `<div class="statline"><span><b>${esc(customer?customer.name:'Cliente')}</b><br><small>${items.length} peça(s) • desconto ${money(meta?.discount||0)}${request?' • <b>Solicitou fechamento: '+payLabel+'</b>':''}</small></span><span><b>${money(finalTotal)}</b><br><button class="secondary" onclick="el('liveClient').value='${cid}';show('live')">Abrir sacolinha</button></span></div>`;
+  }).join('')||'<div class="empty">Nenhuma sacolinha aberta.</div>';
+}
+async function openCloseRequest(bagId){
+  const req=Object.values(db.closeRequests||{}).find(r=>r.bag_id===bagId&&r.status==='pending');
+  const entry=Object.entries(db.bagMeta).find(([,meta])=>meta.id===bagId);
+  const cid=entry?.[0],customer=db.clients.find(x=>x.id===cid);
+  const items=cid?(db.bags[cid]||[]):[];
+  if(!req)return alert('Esta solicitação não está mais pendente. Atualize o painel.');
+  if(!items.length)return alert('Esta sacolinha está sem peças reservadas. Não é possível confirmar o fechamento. Adicione primeiro as peças corretas à sacolinha e confira o pedido.');
+  const method=req.payment_method==='pix'?'PIX':req.payment_method==='card'?'CARTÃO':'PIX + CARTÃO';
+  alert('Solicitação de '+(customer?.name||'cliente')+'\nForma escolhida: '+method+'\nPeças reservadas: '+items.length+'\n\nConfira os itens e o pagamento antes de fechar. A confirmação final deve ser feita em Venda ao vivo, no botão de fechar sacolinha.');
+  if(cid){el('liveClient').value=cid;show('live');}
+}
+
+function renderDeliveryRequests(){
+  const labels={requested_moto:'Solicitou moto entrega',requested_shipping:'Solicitou simulação de frete',accepted:'Solicitação aceita',delivered:'Entregue',preparing:'Em preparação',shipped:'Enviado / em rota'};
+  const rows=db.deliveries||[];
+  el('deliveryRequestList').innerHTML=rows.length?rows.map(d=>{
+    const customer=db.clients.find(c=>c.id===d.customerId);
+    const phone=String(customer?.phone||'').replaceAll('(','').replaceAll(')','').replaceAll('-','').replaceAll(' ','');
+    const chat=phone?"<a target='_blank' rel='noopener' href='https://wa.me/55"+phone+"'>Conversar no WhatsApp</a>":'';
+    const date=d.created_at?new Date(d.created_at).toLocaleString('pt-BR'):'';
+    const deliveredDate=d.delivered_at?new Date(d.delivered_at).toLocaleDateString('pt-BR'):'';
+    let action='';
+    if(d.status==='requested_moto'||d.status==='requested_shipping')action="<button onclick='updateDeliveryRequest(&quot;"+d.id+"&quot;,&quot;accepted&quot;)'>Aceitar solicitação</button>";
+    else if(d.status==='accepted')action="<button class='secondary' onclick='updateDeliveryRequest(&quot;"+d.id+"&quot;,&quot;delivered&quot;)'>Marcar como entregue</button>";
+    const statusBadge=d.status==='delivered'
+      ? "<span class=\"delivery-done\">✓ Entregue • "+esc(deliveredDate||'Data não registrada')+"</span>"
+      : "<span class='pill'>"+esc(labels[d.status]||d.status)+"</span>";
+    return "<div class='card' style='margin:12px 0'><div class='row between'><div><b>"+esc(customer?.name||'Cliente não identificada')+"</b><br><small class='small-muted'>"+esc(customer?.phone||'Telefone não cadastrado')+" • "+date+"</small></div>"+statusBadge+"</div><p>"+esc(d.status==='requested_moto'?'A cliente quer combinar uma entrega por moto.':d.status==='requested_shipping'?'A cliente pediu uma simulação de frete.':'Solicitação registrada no portal.')+"</p><div class='row'>"+chat+action+"</div></div>";
+  }).join(''):'<div class="empty">Nenhuma solicitação de entrega no momento.</div>';
+}
+async function updateDeliveryRequest(id,status){
+  const label=status==='accepted'?'aceitar esta solicitação':'marcar esta entrega como concluída';
+  if(!confirm('Deseja '+label+'?'))return;
+  const changes=status==='delivered'?{status,delivered_at:new Date().toISOString()}:{status};
+  const {error}=await sb.from('deliveries').update(changes).eq('id',id);
+  if(error){alert('Não foi possível atualizar: '+error.message);return}
+  await loadCloud();render();
+}
+
+function renderSales(){
+  const query=(el('salesSearch')?.value||'').trim().toLocaleLowerCase('pt-BR');
+  const rows=(db.sales||[]).filter(sale=>{
+    const customer=db.clients.find(c=>c.id===sale.customerId);
+    return !query||String(customer?.name||'').toLocaleLowerCase('pt-BR').includes(query)||String(customer?.phone||'').includes(query);
+  }).map(sale=>{
+    const customer=db.clients.find(c=>c.id===sale.customerId);
+    const subtotal=sale.items.reduce((sum,item)=>sum+item.price,0);
+    const total=Math.max(0,subtotal-sale.discount);
+    const payments=(db.payments||[]).filter(p=>p.bag_id===sale.id&&!['failed','cancelled'].includes(p.status)).sort((a,b)=>new Date(a.created_at||0)-new Date(b.created_at||0));
+    const paymentLabels={paid:'Pago e aprovado',pending:'Pendente',failed:'Não aprovado',cancelled:'Cancelado',refunded:'Estornado'};
+    const methodLabels={pix:'Pix',card:'Cartão',cash:'Dinheiro',manual:'Registro manual'};
+    const paymentHtml=payments.map(p=>{
+      const synthetic=p.provider_reference==='SYNTHETIC_TEST_FIXTURE_NOT_A_REAL_PAYMENT';
+      const status=p.superseded_at&&p.status==='pending'?'Link substituído':p.superseded_at&&p.status==='paid'?'Link antigo pago — conferir':synthetic?'Simulação de teste — não recebido':(paymentLabels[p.status]||p.status);
+      const date=p.paid_at||p.created_at;
+      return '<div class="statline"><span>'+esc(methodLabels[p.method]||p.method||'Pagamento')+' • '+esc(p.purpose==='first_item'?'Primeira peça':p.purpose==='bag_balance'?'Saldo':'Pagamento')+'<br><small>'+(date?new Date(date).toLocaleString('pt-BR'):'Data não informada')+'</small></span><span style="text-align:right"><b>'+money(p.amount)+'</b><br><small>'+esc(status)+'</small></span></div>';
+    }).join('')||'<div class="empty">Nenhum pagamento vinculado a esta venda.</div>';
+    const itemHtml=sale.items.map(item=>'<div class="statline"><span>'+esc(item.description)+'<br><small>'+esc(item.size||'Tamanho não informado')+'</small></span><b>'+money(item.price)+'</b></div>').join('');
+    const closed=sale.closedAt?new Date(sale.closedAt).toLocaleString('pt-BR'):'Data não informada';
+    return '<details class="card" style="margin:12px 0"><summary style="cursor:pointer"><b>'+esc(customer?.name||'Cliente não identificada')+'</b><br><small>'+closed+' • '+sale.items.length+' peça(s)</small><br><b>'+money(total)+'</b></summary><div style="margin-top:12px"><b>Nota da compra</b>'+itemHtml+'<div class="statline"><span>Subtotal</span><b>'+money(subtotal)+'</b></div>'+(sale.discount>0?'<div class="statline"><span>Desconto</span><b>− '+money(sale.discount)+'</b></div>':'')+'<div class="statline"><b>Total da venda</b><b>'+money(total)+'</b></div><h4>Histórico de pagamentos</h4>'+paymentHtml+'<div style="margin-top:14px"><button class="danger" onclick="deleteCompletedSale(\''+sale.id+'\')">Excluir venda e devolver peças ao estoque</button><p class="small-muted">Se a cliente já pagou, faça a devolução do dinheiro por fora antes de excluir. A exclusão devolve as peças ao estoque e retira a venda e o repasse correspondente do controle da fornecedora.</p></div></div></details>';
+  }).join('');
+  el('salesList').innerHTML=rows||'<div class="empty">Nenhuma venda concluída encontrada.</div>';
+}
+async function deleteCompletedSale(bagId){
+  const sale=db.sales.find(row=>row.id===bagId);
+  if(!sale)return alert('Não encontrei esta venda concluída. Atualize o painel.');
+  const customer=db.clients.find(row=>row.id===sale.customerId);
+  const names=sale.items.map(item=>item.description).join(', ');
+  const confirmation='ATENÇÃO — CONFIRME A DEVOLUÇÃO\n\nA venda de '+(customer?.name||'cliente')+' será excluída definitivamente.\n\nPeças: '+names+'\n\nAs peças voltarão para o estoque. A venda será retirada do faturamento e dos relatórios de lucro, e as peças deixarão de constar como vendidas/reservadas no controle da fornecedora, recalculando o valor devido. Os pagamentos recebidos NÃO serão apagados: permanecerão no histórico financeiro identificados como pagamentos de venda cancelada/link antigo pago, e deixarão de ser crédito para novas compras desta sacolinha.\n\nSe a cliente já pagou, confirme que você JÁ DEVOLVEU o dinheiro por fora (Pix, banco ou cartão). O PDV não faz o estorno financeiro.\n\nDeseja continuar?';
+  if(!confirm(confirmation))return;
+  const {data,error}=await sb.rpc('admin_delete_completed_sale',{p_bag_id:bagId});
+  if(error)return reportError(error,'Não foi possível excluir esta venda. Confira se ela ainda está concluída e tente novamente.');
+  await loadCloud();
+  alert('Venda excluída. As peças voltaram ao estoque, saíram do controle de vendidas/reservadas da fornecedora e foram retiradas do faturamento e lucro.');
+}
+function renderCloseRequests(){
+  const pending=Object.values(db.closeRequests||{}).filter(r=>r.status==='pending').sort((a,b)=>new Date(b.requested_at)-new Date(a.requested_at));
+  el('closeRequestList').innerHTML=pending.map(req=>{
+    const entry=Object.entries(db.bagMeta).find(([,meta])=>meta.id===req.bag_id);
+    const cid=entry?.[0],customer=db.clients.find(x=>x.id===cid);
+    const items=cid?(db.bags[cid]||[]):[];
+    const method=req.payment_method==='pix'?'Pix':req.payment_method==='card'?'Cartão':'Pix + cartão';
+    const date=req.requested_at?new Date(req.requested_at).toLocaleString('pt-BR'):'Data não informada';
+    return '<div class="statline"><span><b>'+esc(customer?.name||'Cliente não identificada')+'</b><br><small>'+esc(customer?.phone||'')+' • '+method+' • '+date+'</small><br><small>'+(items.length?items.length+' peça(s) na sacolinha':'Solicitação recebida, mas a sacolinha está sem peças reservadas.')+'</small></span><span><span class="pill">Aguardando confirmação</span><br><button class="secondary" style="margin-top:8px" onclick="openCloseRequest(\''+req.bag_id+'\')">Abrir solicitação</button></span></div>';
+  }).join('')||'<div class="empty">Nenhuma solicitação pendente.</div>';
+}
+function label(productId){
+  const p=db.products.find(x=>x.id===productId);if(!p)return alert('Produto não encontrado.');
+  const win=window.open('','_blank','width=420,height=500');if(!win)return alert('Permita a abertura de janelas para imprimir a etiqueta.');
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Etiqueta</title><style>body{font:14px Arial;padding:18px;text-align:center}h2{font-size:16px}.short{font-size:26px;font-weight:bold}.price{font-size:22px;font-weight:bold}svg{width:100%;height:65px}</style></head><body><b>GARIMPEIRA DE CABIDE</b><h2>${esc(p.desc)}</h2><div>CÓDIGO LIVE</div><div class="short">${esc(p.short)}</div><div class="price">${money(p.price)}</div><svg id="b"></svg><div>${esc(p.barcode)}</div><script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"><\/script><script>JsBarcode('#b','${String(p.barcode).replace(/'/g,'')}',{format:'CODE128',displayValue:false});window.print();<\/script></body></html>`);win.document.close();
+}
+async function init(){
+  const dateField=el('lotDate');
+  if(dateField){const d=new Date();dateField.value=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+  const {data:{session}}=await sb.auth.getSession();
+  if(session){
+    const {data:staffData,error:staffError}=await sb.rpc('is_staff');
+    if(staffError||staffData!==true){await sb.auth.signOut();setStatus('Aguardando login administrativo');el('loginMessage').textContent='A sessão anterior não é administrativa. Entre com o e-mail e a senha do administrador.';return;}
+    currentUser=session.user;
+    try{await loadCloud();el('loginScreen').style.display='none';el('app').style.display='block';el('logoutBtn').style.display='inline-block';setStatus('Conectado ao Supabase',true);}catch(err){setStatus('Falha ao carregar dados');reportError(err,'A sessão existe, mas não consegui carregar o banco.');}
+  } else setStatus('Aguardando login');
+}
+sb.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_OUT'){el('app').style.display='none';el('loginScreen').style.display='block';el('logoutBtn').style.display='none';}});
+init();
+</script>
+</body>
+</html>,'').replaceAll(' ','').replaceAll('.','').replace(',','.');
   const cost=Number(normalized);
   if(!normalized||!Number.isFinite(cost)||cost<0)return alert('Informe um custo válido (zero ou maior).');
   const type=destination.defaultAcquisitionType||'purchase';
