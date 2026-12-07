@@ -430,13 +430,12 @@ function renderPendingProduct(){
   const target=el('pendingProduct');if(!target)return;
   if(!pendingProductToAdd){target.innerHTML='';return;}
   const p=pendingProductToAdd;
-  target.innerHTML=`<div class="note" style="border:1px solid var(--line);padding:12px;margin:10px 0"><b>Peça lida: ${esc(p.desc)}</b><br><small>Tamanho: ${esc(p.size||'Não informado')} • Preço original: ${money(p.price)}</small><div class="field" style="margin-top:10px"><label for="pendingItemDiscount">Desconto nesta peça (R$)</label><input id="pendingItemDiscount" type="number" min="0" max="${Math.max(0,Number(p.price)-0.01).toFixed(2)}" step="0.01" value="0" oninput="updatePendingItemTotal()"><small>Preço original: ${money(p.price)} • Valor final: <b id="pendingItemFinal">${money(p.price)}</b></small></div><div class="row"><button onclick="confirmAddPendingProduct()">Lançar na sacolinha</button><button class="secondary" onclick="cancelPendingProduct()">Cancelar</button></div></div>`;
+  target.innerHTML=`<div class="note" style="border:1px solid var(--line);padding:12px;margin:10px 0"><b>Peça lida: ${esc(p.desc)}</b><br><small>Tamanho: ${esc(p.size||'Não informado')} • Preço cadastrado: ${money(p.price)}</small><div class="field" style="margin-top:10px"><label for="pendingItemSalePrice">Valor de venda atual (R$)</label><input id="pendingItemSalePrice" type="number" min="0.01" max="${Number(p.price||0).toFixed(2)}" step="0.01" value="${Number(p.price||0).toFixed(2)}" oninput="updatePendingItemTotal()"><small>Preço cadastrado: ${money(p.price)} • Esta venda: <b id="pendingItemFinal">${money(p.price)}</b></small></div><div class="row"><button onclick="confirmAddPendingProduct()">Lançar na sacolinha</button><button class="secondary" onclick="cancelPendingProduct()">Cancelar</button></div></div>`;
 }
 function updatePendingItemTotal(){
-  const p=pendingProductToAdd,input=el('pendingItemDiscount');if(!p||!input)return;
-  const discount=parseMoneyInput(input.value||'0');
-  const final=Math.max(0,Number(p.price||0)-(Number.isFinite(discount)?discount:0));
-  el('pendingItemFinal').textContent=money(final);
+  const p=pendingProductToAdd,input=el('pendingItemSalePrice');if(!p||!input)return;
+  const salePrice=parseMoneyInput(input.value||'');
+  el('pendingItemFinal').textContent=Number.isFinite(salePrice)&&salePrice>=0?money(salePrice):'Valor inválido';
 }
 function cancelPendingProduct(){pendingProductToAdd=null;renderPendingProduct();el('scan')?.focus();}
 async function addToBag(product){
@@ -446,11 +445,13 @@ async function addToBag(product){
   pendingProductToAdd=product;renderPendingProduct();
 }
 async function confirmAddPendingProduct(){
-  const cid=el('liveClient').value,p=pendingProductToAdd,input=el('pendingItemDiscount');
+  const cid=el('liveClient').value,p=pendingProductToAdd,input=el('pendingItemSalePrice');
   if(!cid)return alert('Selecione uma cliente primeiro.');
   if(!p)return;
-  const discount=parseMoneyInput(input?.value||'0');
-  if(!Number.isFinite(discount)||discount<0||discount>=Number(p.price))return alert('O desconto deve ser igual ou maior que zero e menor que o preço original.');
+  const salePrice=parseMoneyInput(input?.value||'');
+  const originalPrice=Number(p.price||0);
+  if(!Number.isFinite(salePrice)||salePrice<=0||salePrice>originalPrice)return alert('Informe um valor de venda maior que zero e igual ou menor que o preço cadastrado ('+money(originalPrice)+').');
+  const discount=Math.round((originalPrice-salePrice)*100)/100;
   try{
     const {error}=await sb.rpc('admin_add_item_to_bag',{p_customer_id:cid,p_product_id:p.id,p_item_discount:discount});
     if(error)throw error;
