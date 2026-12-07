@@ -640,7 +640,7 @@ function renderSuppliers(){
       return '<div class="statline"><span><b>'+esc(item.description||'Peça')+'</b><br><small>'+dateBR(item.saleDate)+' • '+label+(item.acquisitionType==='commission'?' • Custo-base '+money(item.cost):'')+'</small></span><b>'+(payable>0?'Repasse: '+money(payable):'Sem repasse')+(share>0?'<br><small>Parte do brechó: '+money(share)+'</small>':'')+'</b></div>';
     }).join(''):'<div class="empty">Nenhuma peça vendida desta fornecedora.</div>';
     const availableHtml=inStock.length?inStock.map(p=>{
-      const actions=p.status==='Disponível'?'<button type="button" class="secondary" data-edit-product-cost="'+esc(p.id)+'">Editar custo</button><button type="button" class="secondary" data-edit-product-type="'+esc(p.id)+'">Alterar modalidade</button>'+(['consignment','commission'].includes(p.type)?'<button type="button" class="secondary" data-return-product="'+esc(p.id)+'">Registrar devolução</button>':''):'';
+      const actions=p.status==='Disponível'?'<button type="button" class="secondary" data-migrate-product="'+esc(p.id)+'">Migrar fornecedora / custo</button><button type="button" class="secondary" data-edit-product-cost="'+esc(p.id)+'">Editar custo</button><button type="button" class="secondary" data-edit-product-type="'+esc(p.id)+'">Alterar modalidade</button>'+(['consignment','commission'].includes(p.type)?'<button type="button" class="secondary" data-return-product="'+esc(p.id)+'">Registrar devolução</button>':''):'';
       return '<div class="statline"><span><b>'+esc(p.desc||'Peça')+'</b><br><small>'+esc(typeLabel(p.type))+' • '+esc(p.status)+' • Custo: '+money(p.cost)+'</small></span><div class="row">'+actions+'</div></div>';
     }).join(''):'<div class="empty">Não há peças no estoque desta fornecedora.</div>';
     const filters='<div class="row" style="margin:10px 0 14px"><button type="button" class="'+(supplierPieceFilter==='all'?'':'secondary')+'" data-piece-filter="all">Todas ('+(sold.length+inStock.length)+')</button><button type="button" class="'+(supplierPieceFilter==='sold'?'':'secondary')+'" data-piece-filter="sold">Vendidas ('+sold.length+')</button><button type="button" class="'+(supplierPieceFilter==='available'?'':'secondary')+'" data-piece-filter="available">No estoque ('+inStock.length+')</button></div>';
@@ -664,6 +664,7 @@ function renderSuppliers(){
   el('supplierList').querySelectorAll('[data-supplier-tab]').forEach(b=>b.addEventListener('click',()=>{supplierDetailTab=b.dataset.supplierTab;renderSuppliers();}));
   el('supplierList').querySelectorAll('[data-piece-filter]').forEach(b=>b.addEventListener('click',()=>setSupplierPieceFilter(b.dataset.pieceFilter)));
   el('supplierList').querySelectorAll('[data-return-product]').forEach(b=>b.addEventListener('click',()=>registerSupplierProductReturn(b.dataset.returnProduct)));
+  el('supplierList').querySelectorAll('[data-migrate-product]').forEach(b=>b.addEventListener('click',()=>migrateSupplierProduct(b.dataset.migrateProduct)));
   el('supplierList').querySelectorAll('[data-edit-product-cost]').forEach(b=>b.addEventListener('click',()=>editSupplierProductCost(b.dataset.editProductCost)));
   el('supplierList').querySelectorAll('[data-edit-product-type]').forEach(b=>b.addEventListener('click',()=>editSupplierProductType(b.dataset.editProductType)));
 }
@@ -714,6 +715,34 @@ async function editSupplierProductCost(productId){
   supplierPieceFilter='available';
   renderSuppliers();
   alert('Custo da peça atualizado. A data de entrada e os demais dados foram mantidos.');
+}
+async function migrateSupplierProduct(productId){
+  const product=db.products.find(row=>row.id===productId);
+  if(!product||product.supplierId!==selectedSupplierId)return;
+  if(product.status!=='Disponível')return alert('Somente peças disponíveis podem ser migradas. Peças reservadas ou vendidas preservam o histórico.');
+  const destinations=db.suppliers.filter(row=>row.active&&row.id!==product.supplierId);
+  if(!destinations.length)return alert('Não há outra fornecedora ativa para receber esta peça.');
+  const choices=destinations.map((row,index)=>(index+1)+' - '+row.name+' (modalidade: '+typeLabel(row.defaultAcquisitionType||'purchase')+')').join('\n');
+  const rawChoice=prompt('Migrar a peça "'+product.desc+'" para qual fornecedora?\n\n'+choices+'\n\nDigite o número da fornecedora:',String(Math.max(1,destinations.findIndex(row=>row.name.trim().toLocaleLowerCase('pt-BR')==='brechó')+1)));
+  if(rawChoice===null)return;
+  const index=Number(rawChoice)-1;
+  if(!Number.isInteger(index)||index<0||index>=destinations.length)return alert('Escolha uma fornecedora válida.');
+  const destination=destinations[index];
+  const rawCost=prompt('Novo custo de "'+product.desc+'" ao migrar para '+destination.name+':',Number(product.cost||0).toFixed(2).replace('.',','));
+  if(rawCost===null)return;
+  const normalized=String(rawCost).trim().replace(/R\\$\\s?/gi,'').replace(/\\./g,'').replace(',','.');
+  const cost=Number(normalized);
+  if(!normalized||!Number.isFinite(cost)||cost<0)return alert('Informe um custo válido (zero ou maior).');
+  const type=destination.defaultAcquisitionType||'purchase';
+  const typeText=typeLabel(type);
+  if(!confirm('CONFIRMAR MIGRAÇÃO DA PEÇA\n\nPeça: '+product.desc+'\nCódigo de barras: '+product.barcode+'\nFornecedora atual: '+db.suppliers.find(row=>row.id===product.supplierId)?.name+'\nNova fornecedora: '+destination.name+'\nNovo custo: '+money(cost)+'\nModalidade aplicada: '+typeText+'\n\nSomente esta peça disponível será alterada. Código de barras, descrição, tamanho e preço de venda serão preservados. Vendas e lucros históricos não serão alterados.'))return;
+  const {error}=await sb.from('products').update({supplier_id:destination.id,cost,acquisition_type:type,supplier_lot_id:null}).eq('id',productId).eq('supplier_id',selectedSupplierId).eq('status','available');
+  if(error)return reportError(error,'Não foi possível migrar esta peça. Nenhum outro produto foi alterado.');
+  await loadCloud();
+  selectedSupplierId=product.supplierId;
+  supplierPieceFilter='available';
+  renderSuppliers();
+  alert('Peça migrada para '+destination.name+' com custo de '+money(cost)+'. Os dados de etiqueta e os históricos de vendas foram preservados.');
 }
 async function registerSupplierProductReturn(productId){
   const product=db.products.find(row=>row.id===productId);if(!product)return;
