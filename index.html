@@ -254,7 +254,7 @@ async function loadCloud(){
   for(const item of bi.data){
     const bag=bagById.get(item.bag_id);if(!bag)continue;
     if(!db.bags[bag.customer_id])db.bags[bag.customer_id]=[];
-    db.bags[bag.customer_id].push({id:item.id,productId:item.product_id,price:Number(item.price_snapshot||0),originalPrice:Number(item.original_price_snapshot??item.price_snapshot??0),itemDiscount:Number(item.item_discount_amount||0),description:item.description_snapshot||'',size:item.size_snapshot||''});
+    db.bags[bag.customer_id].push({id:item.id,productId:item.product_id,price:Number(item.price_snapshot||0),originalPrice:Number(item.original_price_snapshot??item.price_snapshot??0),itemDiscount:Number(item.item_discount_amount||0),cost:Number(item.cost_snapshot||0),acquisitionType:item.acquisition_type_snapshot||'purchase',liveSessionId:item.live_session_id||null,description:item.description_snapshot||'',size:item.size_snapshot||''});
   }
   render();
 }
@@ -842,8 +842,24 @@ function renderResults(){
   if(mode!=='live'&&start&&end){
     received=db.payments.filter(payment=>payment.status==='paid'&&!payment.superseded_at&&payment.paid_at&&new Date(payment.paid_at)>=start&&new Date(payment.paid_at)<end).reduce((sum,payment)=>sum+Number(payment.base_amount??payment.amount??0),0);
   }
+  let realizedProfit=0;
+  if(mode!=='live'&&start&&end){
+    const periodPayments=db.payments.filter(payment=>payment.status==='paid'&&!payment.superseded_at&&payment.paid_at&&new Date(payment.paid_at)>=start&&new Date(payment.paid_at)<end);
+    for(const bagId of [...new Set(periodPayments.map(payment=>payment.bag_id))]){
+      const sale=db.sales.find(row=>row.id===bagId);
+      const openEntry=Object.entries(db.bagMeta).find(([,meta])=>meta.id===bagId);
+      const items=sale?.items||(openEntry?(db.bags[openEntry[0]]||[]):[]);
+      if(!items.length)continue;
+      const gross=items.reduce((sum,item)=>sum+Number(item.price||0),0);
+      const net=Math.max(0,gross-Number(sale?.discount??openEntry?.[1]?.discount??0));
+      if(net<=0)continue;
+      const payable=items.reduce((sum,item)=>sum+(item.acquisitionType==='commission'?supplierPayable(item):Number(item.cost||0)),0);
+      const paidInPeriod=periodPayments.filter(payment=>payment.bag_id===bagId).reduce((sum,payment)=>sum+Number(payment.base_amount??payment.amount??0),0);
+      realizedProfit+=Math.max(0,Math.min(net,paidInPeriod))*((net-payable)/net);
+    }
+  }
   const profit=revenue-cost;
-  const cards=[['Vendas líquidas',revenue],['Custo / repasse',cost],['Parte do brechó nas comissões',commissionShareTotal],['Lucro bruto',profit],['Recebido',received]];
+  const cards=[['Vendas líquidas',revenue],['Custo / repasse',cost],['Parte do brechó nas comissões',commissionShareTotal],['Lucro bruto',profit],['Lucro proporcional recebido',realizedProfit],['Recebido',received]];
   el('reportSummary').innerHTML=cards.map(([label,value])=>label==='Parte do brechó nas comissões'?'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong><small style="display:block;color:var(--muted);margin-top:5px">Ganho adicional nas vendas por comissão: <b>'+money(commissionExtraTotal)+'</b></small></div>':'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong></div>').join('');
   el('reportDetails').innerHTML='<h3>Vendas do período ('+selectedSales.length+')</h3>'+(detailRows.join('')||'<div class="empty">'+(mode==='live'&&!liveId?'Selecione uma live para consultar o resultado.':'Nenhuma venda concluída neste período.')+'</div>');
 }
@@ -926,7 +942,7 @@ function renderCart(){
     const dateLabel=dateValue?new Date(dateValue).toLocaleString('pt-BR'):'Data não informada';
     return `<div class="statline"><span><b>${esc(purposeLabels[p.purpose]||p.purpose||'Pagamento')}</b><br><small>${esc(methodLabels[p.method]||p.method||'Forma não informada')} • ${dateLabel}</small>${p.due_at&&p.status==='pending'?'<br><small>Vencimento: '+new Date(p.due_at).toLocaleString('pt-BR')+'</small>':''}</span><span style="text-align:right"><b>${money(p.amount)}</b><br><span class="pill">${esc(statusLabel)}</span>${p.status==='paid'&&Number(p.base_amount||0)!==Number(p.amount||0)?'<br><small>Valor considerado: '+money(p.base_amount)+'</small>':''}</span></div>`;
   }).join('')||'<div class="empty">Nenhum pagamento registrado nesta sacolinha.</div>';
-  const paymentHistory=`<div class="note"><b>Resumo financeiro</b><br>Total confirmado: <b>${money(paidTotal)}</b><br>Valor aguardando pagamento: <b>${money(pendingTotal)}</b></div><div class="card" style="padding:12px;margin:10px 0"><b>Histórico de pagamentos</b>${paymentRows}</div>`;
+  const paymentHistory=`<div class="note"><b>Resumo financeiro</b><br>Total confirmado: <b>${money(paidTotal)}</b><br>Saldo ainda a receber: <b>${money(balance)}</b><br>Links aguardando pagamento: <b>${money(pendingTotal)}</b></div><div class="card" style="padding:12px;margin:10px 0"><b>Histórico de pagamentos</b>${paymentRows}</div>`;
   let firstPanel='';
   const customer=db.clients.find(c=>c.id===cid);
   const testCustomerName=(customer?.name||'').trim().toLowerCase();
@@ -944,7 +960,7 @@ function renderCart(){
     }
   }else if(meta?.firstPaymentCombinedAt&&meta?.firstPaymentCombinedScope===currentPaymentCombinedScope()&&first?.status!=='paid'){
     firstPanel='<div class="note"><b>Pagamento combinado autorizado pela Garimpeira.</b><br>A cliente está liberada para continuar comprando. O combinado não representa pagamento recebido.</div>';
-    if(balance>0)firstPanel+='<div class="note"><b>Valor ainda a receber: '+money(balance)+'</b><br>Depois de conferir o Pix ou outro pagamento fora do sistema, registre o recebimento para finalizar a sacolinha.<br><button onclick="registerExternalBagPayment(\''+cid+'\')">Pagamento concluído externamente e finalizar</button> <button class="secondary" onclick="sendLiveBagInvoice(\''+cid+'\')">Enviar comanda da live</button></div>';
+    if(balance>0)firstPanel+='<div class="note"><b>Valor ainda a receber: '+money(balance)+'</b><br>Depois de conferir o Pix ou outro pagamento fora do sistema, registre o recebimento para finalizar a sacolinha.<br><button onclick="registerExternalBagPayment(\''+cid+'\')">Registrar pagamento recebido</button> <button class="secondary" onclick="sendLiveBagInvoice(\''+cid+'\')">Enviar comanda da live</button></div>';
   }else if(first?.status!=='paid'&&first?.status!=='pending'&&(!currentPaymentCombinedScope()||meta?.firstPaymentCombinedScope!==currentPaymentCombinedScope())){
     firstPanel=`<div class="note"><b>Primeira peça: pagamento obrigatório.</b><br>A cliente recebe a orientação automática e deve pagar esta peça para continuar comprando. Se você combinar o pagamento para depois, autorize abaixo.<div class="formgrid"><div class="field"><label for="firstPayMethod">Forma de pagamento</label><select id="firstPayMethod"><option value="pix">Pix</option><option value="card">Cartão de crédito</option></select></div></div><button onclick="createFirstItemCheckout('${cid}')">Gerar link da primeira peça e abrir WhatsApp</button> <button class="secondary" onclick="setFirstPaymentCombined('${cid}')" ${currentPaymentCombinedScope()?'':'disabled'}>Autorizar pagamento combinado</button> <button class="secondary" onclick="sendFirstItemPixCharge('${cid}')">Cobrar primeira peça</button></div>`;
   }else if(first?.status==='pending'){
@@ -956,7 +972,7 @@ function renderCart(){
     }else if(balance>0&&balancePayment?.status==='pending'){
       firstPanel+=`<div class="note"><b>Cobrança Pix do saldo enviada, aguardando aprovação.</b><br>Valor do Pix: ${money(balancePayment.amount)}<br>Vencimento: ${balancePayment.due_at?new Date(balancePayment.due_at).toLocaleString('pt-BR'):'15h do próximo dia'}<br><button class="secondary" onclick="sendBagBalanceWhatsApp('${cid}')">Abrir WhatsApp com a cobrança novamente</button></div>`;
     }else if(balance>0){
-      firstPanel+=`<div class="note"><b>Saldo restante das peças: ${money(balance)}</b>${Number(meta?.balancePaid||0)>0?'<br>Pagamentos adicionais já conferidos: '+money(meta.balancePaid):''}<br>Envie a cobrança diretamente pelo WhatsApp. Depois de conferir o recebimento, registre abaixo.<br><button onclick="registerExternalBagPayment('${cid}')">Pagamento concluído externamente e finalizar</button> <button class="secondary" onclick="sendLiveBagInvoice('${cid}')">Enviar comanda da live</button></div>`;
+      firstPanel+=`<div class="note"><b>Saldo restante das peças: ${money(balance)}</b>${Number(meta?.balancePaid||0)>0?'<br>Pagamentos adicionais já conferidos: '+money(meta.balancePaid):''}<br>Envie a cobrança diretamente pelo WhatsApp. Depois de conferir o recebimento, registre abaixo.<br><button onclick="registerExternalBagPayment('${cid}')">Registrar pagamento recebido</button> <button class="secondary" onclick="sendLiveBagInvoice('${cid}')">Enviar comanda da live</button></div>`;
     }else{
       firstPanel+=`<div class="note">A sacolinha já está totalmente quitada. Todos os pagamentos foram conferidos.</div>`;
     }
@@ -1100,13 +1116,19 @@ async function registerExternalBagPayment(customerId){
  const rawMethod=prompt('Forma recebida: digite PIX, CARTAO ou DINHEIRO.','PIX');if(rawMethod===null)return;
  const key=rawMethod.trim().toLocaleLowerCase('pt-BR'),method=key==='pix'?'pix':(key==='cartao'||key==='cartão')?'card':key==='dinheiro'?'cash':null;
  if(!method)return alert('Forma inválida. Use PIX, CARTAO ou DINHEIRO.');
- const rawAmount=prompt('Confirme o valor recebido. Para finalizar, precisa quitar exatamente '+money(due)+'.',due.toFixed(2).replace('.',','));if(rawAmount===null)return;
+ const rawAmount=prompt('Valor que você recebeu agora. O saldo disponível é '+money(due)+'. Você pode registrar um valor parcial ou quitar tudo.',due.toFixed(2).replace('.',','));
+ if(rawAmount===null)return;
  const amount=parseMoneyInput(rawAmount);if(!Number.isFinite(amount)||amount<=0)return alert('Informe um valor válido.');
- if(Math.round(amount*100)!==Math.round(due*100))return alert('O valor precisa ser exatamente '+money(due)+'. Pagamentos parciais não finalizam a sacolinha.');
- if(!confirm('Confirma que recebeu '+money(due)+' por '+(method==='pix'?'Pix':method==='card'?'cartão':'dinheiro')+' fora do Garimpeira PDV? Ao confirmar, o pagamento será registrado, o estoque será baixado e a sacolinha será finalizada.'))return;
- const {error}=await sb.rpc('admin_register_external_bag_payment',{p_bag_id:meta.id,p_amount:amount,p_method:method});
+ if(Math.round(amount*100)>Math.round(due*100))return alert('O valor recebido não pode ser maior que o saldo pendente de '+money(due)+'.');
+ const remaining=Math.max(0,Math.round((due-amount)*100)/100);
+ const confirmation=remaining>0
+  ? 'Confirma que recebeu '+money(amount)+' por '+(method==='pix'?'Pix':method==='card'?'cartão':'dinheiro')+'? A sacolinha continuará aberta com '+money(remaining)+' pendentes. O estoque continuará reservado.'
+  : 'Confirma que recebeu '+money(amount)+' por '+(method==='pix'?'Pix':method==='card'?'cartão':'dinheiro')+'? Este pagamento quitará a sacolinha e o estoque será baixado como vendido.';
+ if(!confirm(confirmation))return;
+ const {data,error}=await sb.rpc('admin_register_external_bag_payment',{p_bag_id:meta.id,p_amount:amount,p_method:method});
  if(error)return reportError(error,'Não foi possível registrar o pagamento externo.');
- await loadCloud();alert('Pagamento externo registrado e sacolinha finalizada. Estoque e histórico atualizados.');
+ await loadCloud();
+ alert(data?.[0]?.bag_closed?'Pagamento registrado. Sacolinha totalmente quitada e finalizada. Estoque e histórico atualizados.':'Pagamento parcial registrado! A sacolinha continua aberta. Saldo pendente: '+money(remaining)+'.');
 }
 
 async function closeBag(customerId){
