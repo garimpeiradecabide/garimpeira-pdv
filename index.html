@@ -986,6 +986,7 @@ function renderCart(){
     `<div class="statline"><span>Subtotal</span><b>${money(subtotal)}</b></div><div class="statline"><span>Desconto administrativo</span><b>${money(discount)}</b></div><div class="statline"><b>Total das peças</b><b>${money(total)}</b></div>`+
     paymentHistory+
     firstPanel+
+    (meta&&items.length&&balance>0&&!isTestCustomer?`<div style="margin-top:12px"><button class="secondary" onclick="registerExternalBagPayment('${cid}',true)">Concluir venda — pagamento realizado externamente</button></div>`:'')+
     (meta?`<div class="row" style="margin-top:12px"><button class="secondary" onclick="setBagDiscount('${cid}')">Conceder / alterar desconto</button><button onclick="closeBag('${cid}')" ${items.length&&(total===0||(first?.status==='paid'&&balance===0))?'':'disabled'}>Finalizar sacolinha quitada</button></div>`:'');
 }
 function customerFirstName(customer){
@@ -1109,7 +1110,7 @@ async function setFirstPaymentCombined(customerId){
  if(error)return reportError(error,'Não foi possível autorizar o pagamento combinado.');
  await loadCloud();alert('Pagamento combinado autorizado. A cliente já pode continuar comprando.');
 }
-async function registerExternalBagPayment(customerId){
+async function registerExternalBagPayment(customerId,fullPaymentOnly=false){
  const meta=db.bagMeta[customerId],items=db.bags[customerId]||[];
  if(!meta?.id||!items.length)return alert('Não encontrei uma sacolinha aberta com peças.');
  const subtotal=items.reduce((sum,item)=>sum+Number(item.price||0),0),total=Math.max(0,subtotal-Number(meta.discount||0));
@@ -1118,9 +1119,12 @@ async function registerExternalBagPayment(customerId){
  const rawMethod=prompt('Forma recebida: digite PIX, CARTAO ou DINHEIRO.','PIX');if(rawMethod===null)return;
  const key=rawMethod.trim().toLocaleLowerCase('pt-BR'),method=key==='pix'?'pix':(key==='cartao'||key==='cartão')?'card':key==='dinheiro'?'cash':null;
  if(!method)return alert('Forma inválida. Use PIX, CARTAO ou DINHEIRO.');
- const rawAmount=prompt('Valor que você recebeu agora. O saldo disponível é '+money(due)+'. Você pode registrar um valor parcial ou quitar tudo.',due.toFixed(2).replace('.',','));
- if(rawAmount===null)return;
- const amount=parseMoneyInput(rawAmount);if(!Number.isFinite(amount)||amount<=0)return alert('Informe um valor válido.');
+ let amount=due;
+ if(!fullPaymentOnly){
+  const rawAmount=prompt('Valor que você recebeu agora. O saldo disponível é '+money(due)+'. Você pode registrar um valor parcial ou quitar tudo.',due.toFixed(2).replace('.',','));
+  if(rawAmount===null)return;
+  amount=parseMoneyInput(rawAmount);if(!Number.isFinite(amount)||amount<=0)return alert('Informe um valor válido.');
+ }
  if(Math.round(amount*100)>Math.round(due*100))return alert('O valor recebido não pode ser maior que o saldo pendente de '+money(due)+'.');
  const remaining=Math.max(0,Math.round((due-amount)*100)/100);
  const confirmation=remaining>0
