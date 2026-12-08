@@ -254,7 +254,7 @@ async function loadCloud(){
   for(const item of bi.data){
     const bag=bagById.get(item.bag_id);if(!bag)continue;
     if(!db.bags[bag.customer_id])db.bags[bag.customer_id]=[];
-    db.bags[bag.customer_id].push({id:item.id,productId:item.product_id,price:Number(item.price_snapshot||0),originalPrice:Number(item.original_price_snapshot??item.price_snapshot??0),itemDiscount:Number(item.item_discount_amount||0),cost:Number(item.cost_snapshot||0),acquisitionType:item.acquisition_type_snapshot||'purchase',liveSessionId:item.live_session_id||null,description:item.description_snapshot||'',size:item.size_snapshot||''});
+    const product=p.data.find(row=>row.id===item.product_id)||{};db.bags[bag.customer_id].push({id:item.id,productId:item.product_id,price:Number(item.price_snapshot||0),originalPrice:Number(item.original_price_snapshot??item.price_snapshot??0),itemDiscount:Number(item.item_discount_amount||0),cost:Number(item.cost_snapshot??product.cost??0),acquisitionType:item.acquisition_type_snapshot||product.acquisition_type||'purchase',liveSessionId:item.live_session_id||null,description:item.description_snapshot||'',size:item.size_snapshot||''});
   }
   render();
 }
