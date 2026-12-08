@@ -958,6 +958,8 @@ function renderCart(){
     }else{
       firstPanel='<div class="note"><b>Sacolinha reservada para testes.</b><br>Não gere cobranças de produção para esta cliente.</div>';
     }
+  }else if(Number(meta?.balancePaid||0)>0&&balance>0){
+    firstPanel=`<div class="note"><b>Pagamento parcial registrado.</b><br>Total já recebido: ${money(paidCredit+Number(meta.balancePaid||0))}<br>Saldo pendente: <b>${money(balance)}</b><br>Registre o próximo recebimento quando a cliente pagar.</div><button onclick="registerExternalBagPayment('${cid}')">Registrar próximo pagamento</button> <button class="secondary" onclick="sendLiveBagInvoice('${cid}')">Enviar comanda da live</button>`;
   }else if(meta?.firstPaymentCombinedAt&&meta?.firstPaymentCombinedScope===currentPaymentCombinedScope()&&first?.status!=='paid'){
     firstPanel='<div class="note"><b>Pagamento combinado autorizado pela Garimpeira.</b><br>A cliente está liberada para continuar comprando. O combinado não representa pagamento recebido.</div>';
     if(balance>0)firstPanel+='<div class="note"><b>Valor ainda a receber: '+money(balance)+'</b><br>Depois de conferir o Pix ou outro pagamento fora do sistema, registre o recebimento para finalizar a sacolinha.<br><button onclick="registerExternalBagPayment(\''+cid+'\')">Registrar pagamento recebido</button> <button class="secondary" onclick="sendLiveBagInvoice(\''+cid+'\')">Enviar comanda da live</button></div>';
