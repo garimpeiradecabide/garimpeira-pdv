@@ -137,15 +137,16 @@ async function loadCustomerData(customer){
   const ids=bags.data.map(b=>b.id);
   const latestClosedBag=bags.data.find(b=>b.status==='closed');
   deliveryBagId=latestClosedBag?.id||null;
-  let items=[],payments=[],deliveries=[];
+  let items=[],payments=[],deliveries=[],returns=[];
   if(ids.length){
-    const [i,p,d,cr]=await Promise.all([
+    const [i,p,d,r]=await Promise.all([
       sb.from('bag_items').select('*').in('bag_id',ids).order('added_at',{ascending:true}),
       sb.from('payments').select('*').in('bag_id',ids).order('created_at',{ascending:false}),
-      sb.from('deliveries').select('*').in('bag_id',ids).order('created_at',{ascending:false})
+      sb.from('deliveries').select('*').in('bag_id',ids).order('created_at',{ascending:false}),
+      sb.from('sale_item_returns').select('bag_id,bag_item_id,description_snapshot,size_snapshot,refund_amount,returned_at,reason').in('bag_id',ids).order('returned_at',{ascending:true})
     ]);
-    if(i.error||p.error||d.error){$('currentBag').textContent=(i.error||p.error||d.error).message;return}
-    items=i.data;payments=p.data;deliveries=d.data;
+    if(i.error||p.error||d.error||r.error){$('currentBag').textContent=(i.error||p.error||d.error||r.error).message;return}
+    items=i.data;payments=p.data;deliveries=d.data;returns=r.data||[];
   }
   const open=bags.data.filter(b=>b.status==='open');
   const openItems=items.filter(i=>open.some(b=>b.id===i.bag_id)&&i.status==='reserved');
@@ -181,10 +182,16 @@ async function loadCustomerData(customer){
   }else $('currentBag').innerHTML='<div class="empty">Você não tem sacolinha aberta no momento.</div>';
   const closed=bags.data.filter(b=>b.status==='closed');
   $('history').innerHTML=closed.length?closed.map(b=>{
-    const its=items.filter(i=>i.bag_id===b.id),paid=payments.filter(p=>p.bag_id===b.id&&p.status==='paid'&&!p.superseded_at);
-    const subtotal=its.reduce((s,i)=>s+Number(i.price_snapshot||0),0),discount=Number(b.discount_amount||0),total=Math.max(0,subtotal-discount);
-    const details=its.map(i=>'<div class="line"><span>'+esc(i.description_snapshot||'Peça')+'<br><small class="muted">Tamanho: '+esc(i.size_snapshot||'Não informado')+'</small>'+(Number(i.item_discount_amount||0)>0?'<br><small class="muted"><s>'+money(i.original_price_snapshot)+'</s> • Desconto '+money(i.item_discount_amount)+'</small>':'')+'</span><b>'+money(i.price_snapshot)+'</b></div>').join('')||'<p class="muted">Nenhuma peça detalhada nesta compra.</p>';
-    return '<div class="history-card"><div class="history-summary"><span><b>Compra de '+new Date(b.created_at).toLocaleDateString('pt-BR')+'</b><br><small class="muted">'+its.length+' peça(s)</small></span><b class="total">'+money(total)+'</b></div><button type="button" class="secondary history-toggle" data-bag-id="'+esc(b.id)+'">Ver detalhes da compra</button><div class="history-details hidden" id="history-details-'+esc(b.id)+'">'+details+'<div class="line"><span>Subtotal</span><b>'+money(subtotal)+'</b></div>'+(discount>0?'<div class="line"><span>Desconto</span><b>− '+money(discount)+'</b></div>':'')+'<div class="line"><b>Total da compra</b><b class="total">'+money(total)+'</b></div>'+(paid.length?'<div class="history-details"><b>Pagamentos confirmados</b>'+paid.map(p=>'<div class="line"><span>'+esc(({pix:'Pix',card:'Cartão',cash:'Dinheiro',manual:'Registro manual'}[p.method]||p.method||'Pagamento'))+'<br><small class="muted">'+(p.paid_at?new Date(p.paid_at).toLocaleString('pt-BR'):'Data não informada')+'</small></span><b>'+money(p.base_amount??p.amount)+'</b></div>').join('')+'</div>':'')+'</div></div>';
+    const bagReturns=returns.filter(r=>r.bag_id===b.id);
+    const returnedIds=new Set(bagReturns.map(r=>r.bag_item_id));
+    const allBagItems=items.filter(i=>i.bag_id===b.id);
+    const its=allBagItems.filter(i=>!returnedIds.has(i.id)&&i.status==='sold');
+    const paid=payments.filter(p=>p.bag_id===b.id&&p.status==='paid'&&!p.superseded_at);
+    const subtotal=its.reduce((sum,i)=>sum+Number(i.price_snapshot||0),0),discount=Number(b.discount_amount||0),total=Math.max(0,subtotal-discount);
+    const details=its.map(i=>'<div class="line"><span>'+esc(i.description_snapshot||'Peça')+'<br><small class="muted">Tamanho: '+esc(i.size_snapshot||'Não informado')+'</small>'+(Number(i.item_discount_amount||0)>0?'<br><small class="muted"><s>'+money(i.original_price_snapshot)+'</s> • Desconto '+money(i.item_discount_amount)+'</small>':'')+'</span><b>'+money(i.price_snapshot)+'</b></div>').join('')||'<p class="muted">Nenhuma peça restante detalhada nesta compra.</p>';
+    const returnedTotal=bagReturns.reduce((sum,r)=>sum+Number(r.refund_amount||0),0);
+    const returnDetails=bagReturns.length?'<div style="margin-top:14px;padding:12px;border:1px solid #e7c9bd;border-radius:10px;background:#fff8f5"><b style="color:#8a5138">Peças devolvidas pela cliente</b>'+bagReturns.map(r=>'<div class="line"><span>'+esc(r.description_snapshot||'Peça')+'<br><small class="muted">Tamanho: '+esc(r.size_snapshot||'Não informado')+' • Devolvida em '+new Date(r.returned_at).toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'})+'</small></span><b>'+money(r.refund_amount)+'</b></div>').join('')+'<div class="line"><b>Estorno concedido via Pix</b><b>'+money(returnedTotal)+'</b></div><small class="muted">Estorno realizado em '+new Date(bagReturns[bagReturns.length-1].returned_at).toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'})+'.</small></div>':'';
+    return '<div class="history-card"><div class="history-summary"><span><b>Compra de '+new Date(b.created_at).toLocaleDateString('pt-BR')+'</b><br><small class="muted">'+its.length+' peça(s) mantida(s)'+(bagReturns.length?' • '+bagReturns.length+' devolvida(s)':'')+'</small></span><b class="total">'+money(total)+'</b></div><button type="button" class="secondary history-toggle" data-bag-id="'+esc(b.id)+'">Ver detalhes da compra</button><div class="history-details hidden" id="history-details-'+esc(b.id)+'">'+details+returnDetails+'<div class="line"><span>Subtotal das peças mantidas</span><b>'+money(subtotal)+'</b></div>'+(discount>0?'<div class="line"><span>Desconto</span><b>− '+money(discount)+'</b></div>':'')+'<div class="line"><b>Total da compra após devoluções</b><b class="total">'+money(total)+'</b></div>'+(paid.length?'<div class="history-details"><b>Pagamentos confirmados da compra</b>'+paid.map(p=>'<div class="line"><span>'+esc(({pix:'Pix',card:'Cartão',cash:'Dinheiro',manual:'Registro manual'}[p.method]||p.method||'Pagamento'))+'<br><small class="muted">'+(p.paid_at?new Date(p.paid_at).toLocaleString('pt-BR'):'Data não informada')+'</small></span><b>'+money(p.base_amount??p.amount)+'</b></div>').join('')+'</div>':'')+'</div></div>';
   }).join(''):'<div class="empty">Suas compras finalizadas aparecerão aqui.</div>';
   $('history').querySelectorAll('.history-toggle').forEach(button=>button.addEventListener('click',()=>{
     const details=$('history-details-'+button.dataset.bagId);
