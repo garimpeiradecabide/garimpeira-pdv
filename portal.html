@@ -181,6 +181,11 @@ async function loadCustomerData(customer){
       (paidTotal>0?paymentNote:(paidFirst?paymentNote:'<p class="muted">Aguarde a mensagem da Garimpeira com o link para pagar a primeira peça.</p>'+paymentNote));
   }else $('currentBag').innerHTML='<div class="empty">Você não tem sacolinha aberta no momento.</div>';
   const closed=bags.data.filter(b=>b.status==='closed');
+  // Preserva os detalhes que a cliente deixou abertos durante a atualização automática.
+  const expandedHistoryBags=new Set(
+    [...$('history').querySelectorAll('.history-details[id^="history-details-"]:not(.hidden)')]
+      .map(el=>el.id.slice('history-details-'.length))
+  );
   $('history').innerHTML=closed.length?closed.map(b=>{
     const bagReturns=returns.filter(r=>r.bag_id===b.id);
     const returnedIds=new Set(bagReturns.map(r=>r.bag_item_id));
@@ -200,6 +205,12 @@ async function loadCustomerData(customer){
     details.classList.toggle('hidden');
     button.textContent=opening?'Ocultar detalhes':'Ver detalhes da compra';
   }));
+  // Restaura o estado aberto após reconstruir o histórico.
+  expandedHistoryBags.forEach(bagId=>{
+    const details=$('history-details-'+bagId);
+    const button=$('history').querySelector('.history-toggle[data-bag-id="'+bagId+'"]');
+    if(details&&button){details.classList.remove('hidden');button.textContent='Ocultar detalhes'}
+  });
   const deliveryLabels={requested_moto:'Solicitação de moto entrega enviada',requested_shipping:'Solicitação de simulação de frete enviada',accepted:'Solicitação aceita • aguarde nosso contato',preparing:'Em preparação',shipped:'Enviado / em rota',delivered:'Entregue',pending:'Aguardando'};
   const deliveryForBag=deliveryBagId?deliveries.find(d=>d.bag_id===deliveryBagId):null;
   const existingRequest=!!deliveryForBag;
