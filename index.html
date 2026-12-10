@@ -145,7 +145,7 @@ table{width:100%;border-collapse:collapse;margin-top:12px;background:white}th,td
 const SUPABASE_URL = 'https://gcyuvbakxswkjcyqscth.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_haoKT8vSzAEpxwfsapBM1A_4REUsg8T';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{storageKey:'garimpeira-pdv-admin-auth',persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
-let db = {clients:[], suppliers:[], products:[], supplierLots:[], supplierLotReturns:[], bags:{}, bagMeta:{}, closeRequests:{}, paymentSettings:null, payments:[], sales:[], deliveries:[], liveSessions:[], supplierPayments:[], supplierPaymentItems:[], supplierProductReturns:[], legacyEvents:[]};
+let db = {clients:[], suppliers:[], products:[], supplierLots:[], supplierLotReturns:[], bags:{}, bagMeta:{}, closeRequests:{}, paymentSettings:null, payments:[], sales:[], deliveries:[], liveSessions:[], supplierPayments:[], supplierPaymentItems:[],supplierLiveRepasse:[], supplierProductReturns:[], legacyEvents:[]};
 let currentUser = null;
 let monthlyCustomerRankingHistory = null;
 let monthlyCustomerRankingLoading = false;
@@ -202,7 +202,7 @@ el('loginForm').addEventListener('submit',async e=>{
   catch(err){console.error(err);el('loginMessage').textContent='Não foi possível entrar: '+(err.message||'verifique e-mail e senha');}
 });
 async function loadCloud(){
-  const [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,supplierPaymentItems,lots,lotReturns,productReturns,saleItemReturns]=await Promise.all([
+  const [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,supplierPaymentItems,lots,lotReturns,productReturns,saleItemReturns,liveSupplierRepasse]=await Promise.all([
     sb.from('customers').select('*').order('created_at',{ascending:false}),
     sb.from('suppliers').select('*').order('name'),
     sb.from('products').select('*').order('created_at',{ascending:false}),
@@ -220,9 +220,12 @@ async function loadCloud(){
     sb.from('supplier_lots').select('*').order('entered_at',{ascending:false}),
     sb.from('supplier_lot_returns').select('*').order('returned_at',{ascending:false}),
     sb.from('supplier_product_returns').select('*').order('returned_at',{ascending:false}),
-    sb.from('sale_item_returns').select('*').order('returned_at',{ascending:false})
+    sb.from('sale_item_returns').select('*').order('returned_at',{ascending:false}),
+    sb.rpc('admin_get_latest_live_supplier_repasses')
   ]);
   for(const r of [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,supplierPaymentItems,lots,lotReturns,productReturns,saleItemReturns]) if(r.error) throw r.error;
+  if(liveSupplierRepasse.error) throw liveSupplierRepasse.error;
+  db.supplierLiveRepasse=liveSupplierRepasse.data||[];
   db.clients=c.data.map(x=>({id:x.id,name:x.name,phone:x.phone||'',email:x.email||'',authUserId:x.auth_user_id||null,obs:x.notes||''}));
   db.liveSessions=liveSessions.data||[];db.supplierPayments=supplierPayments.data||[];db.supplierPaymentItems=supplierPaymentItems.data||[];
   db.supplierLots=lots.data||[];db.supplierLotReturns=lotReturns.data||[];db.supplierProductReturns=productReturns.data||[];db.saleItemReturns=saleItemReturns.data||[];
@@ -659,6 +662,8 @@ function dateBR(value){
   const d=new Date(String(value).length===10?value+'T12:00:00':value);
   return Number.isNaN(d.getTime())?'—':d.toLocaleDateString('pt-BR');
 }
+  const repasseRows=(db.supplierLiveRepasse||[]).filter(row=>!row.reserved_at);
+  const liveSummary=repasseRows.length?'<div class="card" style="margin:0 0 16px;padding:14px"><h3>Repasses da última live concluída</h3><p class="small-muted">'+esc(repasseRows[0].live_title||'Última live')+'</p>'+repasseRows.map(row=>'<div class="statline"><span><b>'+esc(row.supplier_name)+'</b><br><small>Repasse desta live</small></span><div class="row"><b>'+money(row.amount)+'</b><button type="button" onclick="reserveLiveSupplierPayout(\''+row.live_session_id+'\',\''+row.supplier_id+'\')">Reservado</button></div></div>').join('')+'</div>':'';
 function renderSuppliers(){
   const rows=db.suppliers.map(s=>'<div class="statline" style="align-items:center"><span><b>'+esc(s.name)+'</b><br><small>Modalidade padrão: '+esc(typeLabel(s.defaultAcquisitionType))+'</small></span><div class="row"><button type="button" class="secondary" data-open-supplier="'+esc(s.id)+'">Ver acerto e peças</button><button type="button" class="secondary" onclick="editSupplier(&quot;'+esc(s.id)+'&quot;)">Editar nome</button>'+(s.active?'<button type="button" class="secondary" onclick="deleteSupplier(&quot;'+esc(s.id)+'&quot;)">Excluir</button>':'<button type="button" class="secondary" onclick="toggleSupplierActive(&quot;'+esc(s.id)+'&quot;)">Reativar</button>')+'</div></div>').join('');
   const supplier=db.suppliers.find(row=>row.id===selectedSupplierId);let detail='';
@@ -693,7 +698,7 @@ function renderSuppliers(){
     const returnsContent=returns.length?returns.map(row=>'<div class="statline"><span><b>'+esc(row.product_description||'Peça')+'</b><br><small>Devolvida em '+dateBR(row.returned_at)+(row.notes?' • '+esc(row.notes):'')+'</small></span><span class="pill">Devolvida</span></div>').join(''):'<div class="empty">Nenhuma devolução registrada.</div>';
     detail='<div class="card" style="margin-top:18px;border:1px solid var(--line)"><h3>Acerto — '+esc(supplier.name)+'</h3><div class="row" style="margin:12px 0"><button type="button" class="'+(supplierDetailTab==='pending'?'':'secondary')+'" data-supplier-tab="pending">Pendentes</button><button type="button" class="'+(supplierDetailTab==='history'?'':'secondary')+'" data-supplier-tab="history">Histórico de pagamento ('+payments.length+')</button></div>'+modalityContent+(supplierDetailTab==='history'?'<h4>Histórico de pagamento</h4>'+historyContent:pendingContent)+pieces+'<h4 style="margin-top:22px">Histórico de devoluções</h4>'+returnsContent+'</div>';
   }
-  el('supplierList').innerHTML=(rows||'<div class="empty">Nenhuma fornecedora cadastrada.</div>')+detail;
+  el('supplierList').innerHTML=liveSummary+(rows||'<div class="empty">Nenhuma fornecedora cadastrada.</div>')+detail;
   const defaultSelect=el('supplierDefaultType');if(defaultSelect&&supplier)defaultSelect.value=supplier.defaultAcquisitionType||'consignment';
   el('supplierList').querySelectorAll('[data-open-supplier]').forEach(b=>b.addEventListener('click',()=>openSupplierDetails(b.dataset.openSupplier)));
   el('supplierList').querySelectorAll('[data-supplier-tab]').forEach(b=>b.addEventListener('click',()=>{supplierDetailTab=b.dataset.supplierTab;renderSuppliers();}));
@@ -702,6 +707,15 @@ function renderSuppliers(){
   el('supplierList').querySelectorAll('[data-migrate-product]').forEach(b=>b.addEventListener('click',()=>migrateSupplierProduct(b.dataset.migrateProduct)));
   el('supplierList').querySelectorAll('[data-edit-product-cost]').forEach(b=>b.addEventListener('click',()=>editSupplierProductCost(b.dataset.editProductCost)));
   el('supplierList').querySelectorAll('[data-edit-product-type]').forEach(b=>b.addEventListener('click',()=>editSupplierProductType(b.dataset.editProductType)));
+}
+async function reserveLiveSupplierPayout(liveSessionId,supplierId){
+  const row=(db.supplierLiveRepasse||[]).find(item=>item.live_session_id===liveSessionId&&item.supplier_id===supplierId&&!item.reserved_at);
+  if(!row)return alert('Este repasse já foi reservado ou não está mais disponível.');
+  if(!confirm('Confirmar que você já separou '+money(row.amount)+' para '+row.supplier_name+' no banco?\n\nIsso NÃO registra pagamento à fornecedora. O Pix continuará pendente até você usar “Registrar pagamento” dentro dela.'))return;
+  const {data,error}=await sb.rpc('admin_reserve_live_supplier_payout',{p_live_session_id:liveSessionId,p_supplier_id:supplierId});
+  if(error)return reportError(error,'Não foi possível marcar o repasse como reservado.');
+  await loadCloud();
+  alert('Valor reservado: '+money(data?.[0]?.reserved_amount??row.amount)+'. O pagamento à fornecedora continua pendente.');
 }
 async function saveSupplierDefaultType(supplierId){
   const supplier=db.suppliers.find(row=>row.id===supplierId);if(!supplier)return;
