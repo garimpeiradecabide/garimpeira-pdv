@@ -963,8 +963,40 @@ function renderResults(){
   if(mode==='live'&&liveId)received-=(db.saleItemReturns||[]).filter(row=>row.live_session_id===liveId).reduce((sum,row)=>sum+Number(row.refund_amount||0),0);
   if(mode!=='live'&&start&&end)realizedProfit-=(db.saleItemReturns||[]).filter(row=>row.returned_at&&new Date(row.returned_at)>=start&&new Date(row.returned_at)<end).reduce((sum,row)=>sum+Number(row.profit_reversal||0),0);
   const profit=revenue-cost;
+  let liveCommercialHtml='';
+  if(mode==='live'&&liveId){
+    const liveBags=[];
+    for(const sale of db.sales){
+      const items=sale.items.filter(item=>item.liveSessionId===liveId);
+      if(items.length)liveBags.push({id:sale.id,customerId:sale.customerId,items,allItems:sale.items});
+    }
+    for(const [customerId,items] of Object.entries(db.bags||{})){
+      const meta=db.bagMeta?.[customerId];
+      if(!meta?.id)continue;
+      const liveItems=items.filter(item=>item.liveSessionId===liveId);
+      if(liveItems.length)liveBags.push({id:meta.id,customerId,items:liveItems,allItems:items});
+    }
+    const commercialTotal=liveBags.reduce((sum,bag)=>sum+bag.items.reduce((n,item)=>n+Number(item.price||0),0),0);
+    const commercialPieces=liveBags.reduce((sum,bag)=>sum+bag.items.length,0);
+    const commercialCustomers=new Set(liveBags.map(bag=>bag.customerId)).size;
+    const commercialReceived=liveBags.reduce((sum,bag)=>{
+      const bagGross=bag.allItems.reduce((n,item)=>n+Number(item.price||0),0);
+      const liveGross=bag.items.reduce((n,item)=>n+Number(item.price||0),0);
+      const paid=db.payments.filter(payment=>payment.bag_id===bag.id&&payment.status==='paid'&&!payment.superseded_at)
+        .reduce((n,payment)=>n+Number(payment.base_amount??payment.amount??0),0);
+      return sum+(bagGross>0?paid*(liveGross/bagGross):0);
+    },0);
+    const commercialPending=Math.max(0,commercialTotal-commercialReceived);
+    liveCommercialHtml='<div style="grid-column:1/-1"><h3>Resumo comercial da live</h3><p class="small-muted">Inclui peças nas sacolinhas concluídas e ainda abertas. Estes números são informativos e não alteram o cálculo do lucro.</p><div class="grid">'+[
+      ['Total comercial da live',commercialTotal],
+      ['Peças na live',commercialPieces],
+      ['Clientes',commercialCustomers],
+      ['Recebido nas sacolinhas',commercialReceived],
+      ['Pendente nas sacolinhas',commercialPending]
+    ].map(([label,value])=>'<div class="card metric"><span>'+label+'</span><strong>'+((label==='Peças na live'||label==='Clientes')?Number(value).toLocaleString('pt-BR'):money(value))+'</strong></div>').join('')+'</div></div>';
+  }
   const cards=[['Vendas líquidas',revenue],['Custo / repasse',cost],['Parte do brechó nas comissões',commissionShareTotal],['Lucro bruto',profit],['Lucro proporcional recebido',realizedProfit],['Recebido',received]];
-  el('reportSummary').innerHTML=cards.map(([label,value])=>label==='Parte do brechó nas comissões'?'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong><small style="display:block;color:var(--muted);margin-top:5px">Ganho adicional nas vendas por comissão: <b>'+money(commissionExtraTotal)+'</b></small></div>':'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong></div>').join('');
+  el('reportSummary').innerHTML=liveCommercialHtml+cards.map(([label,value])=>label==='Parte do brechó nas comissões'?'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong><small style="display:block;color:var(--muted);margin-top:5px">Ganho adicional nas vendas por comissão: <b>'+money(commissionExtraTotal)+'</b></small></div>':'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong></div>').join('');
   el('reportDetails').innerHTML='<h3>Vendas do período ('+selectedSales.length+')</h3>'+(detailRows.join('')||'<div class="empty">'+(mode==='live'&&!liveId?'Selecione uma live para consultar o resultado.':'Nenhuma venda concluída neste período.')+'</div>');
 }
 
