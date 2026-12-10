@@ -1201,12 +1201,22 @@ async function closeBag(customerId){
   await loadCloud();alert('Sacolinha finalizada.');
 }
 function renderBags(){
-  el('bagList').innerHTML=Object.entries(db.bags).filter(([,items])=>items.length).map(([cid,items])=>{
-    const customer=db.clients.find(c=>c.id===cid);const total=items.reduce((sum,i)=>sum+Number(i.price||0),0);
-    const meta=db.bagMeta[cid];const finalTotal=Math.max(0,total-Number(meta?.discount||0));
-    const request=db.closeRequests[meta?.id];const payLabel=request?.payment_method==='pix'?'Pix':request?.payment_method==='card'?'Cartão':request?.payment_method==='mixed'?'Pix + cartão':'';
+  const openBags=Object.entries(db.bags).filter(([,items])=>items.length);
+  let totalToReceive=0;
+  const bagRows=openBags.map(([cid,items])=>{
+    const customer=db.clients.find(c=>c.id===cid);
+    const subtotal=items.reduce((sum,i)=>sum+Number(i.price||0),0);
+    const meta=db.bagMeta[cid];
+    const finalTotal=Math.max(0,subtotal-Number(meta?.discount||0));
+    const firstPaid=meta?.firstPayment?.status==='paid'?Number(meta.firstPayment.base_amount||0):0;
+    const otherPaid=Number(meta?.balancePaid||0);
+    const pending=Math.max(0,Math.round((finalTotal-firstPaid-otherPaid)*100)/100);
+    totalToReceive+=pending;
+    const request=db.closeRequests[meta?.id];
+    const payLabel=request?.payment_method==='pix'?'Pix':request?.payment_method==='card'?'Cartão':request?.payment_method==='mixed'?'Pix + cartão':'';
     return `<div class="statline"><span><b>${esc(customer?customer.name:'Cliente')}</b><br><small>${items.length} peça(s) • desconto ${money(meta?.discount||0)}${request?' • <b>Solicitou fechamento: '+payLabel+'</b>':''}</small></span><span><b>${money(finalTotal)}</b><br><button class="secondary" onclick="el('liveClient').value='${cid}';show('live')">Abrir sacolinha</button></span></div>`;
-  }).join('')||'<div class="empty">Nenhuma sacolinha aberta.</div>';
+  }).join('');
+  el('bagList').innerHTML=`<div class="note" style="margin-bottom:12px"><b>Total a receber das sacolinhas abertas</b><br><span style="font-size:1.35em;font-weight:800">${money(totalToReceive)}</span><br><small>Já descontados os pagamentos confirmados da primeira peça e os demais recebimentos registrados.</small></div>`+(bagRows||'<div class="empty">Nenhuma sacolinha aberta.</div>');
 }
 async function openCloseRequest(bagId){
   const req=Object.values(db.closeRequests||{}).find(r=>r.bag_id===bagId&&r.status==='pending');
