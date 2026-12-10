@@ -662,9 +662,10 @@ function dateBR(value){
   const d=new Date(String(value).length===10?value+'T12:00:00':value);
   return Number.isNaN(d.getTime())?'—':d.toLocaleDateString('pt-BR');
 }
+function renderSuppliers(){
   const repasseRows=(db.supplierLiveRepasse||[]).filter(row=>!row.reserved_at);
   const liveSummary=repasseRows.length?'<div class="card" style="margin:0 0 16px;padding:14px"><h3>Repasses da última live concluída</h3><p class="small-muted">'+esc(repasseRows[0].live_title||'Última live')+'</p>'+repasseRows.map(row=>'<div class="statline"><span><b>'+esc(row.supplier_name)+'</b><br><small>Repasse desta live</small></span><div class="row"><b>'+money(row.amount)+'</b><button type="button" onclick="reserveLiveSupplierPayout(\''+row.live_session_id+'\',\''+row.supplier_id+'\')">Reservado</button></div></div>').join('')+'</div>':'';
-function renderSuppliers(){
+
   const rows=db.suppliers.map(s=>'<div class="statline" style="align-items:center"><span><b>'+esc(s.name)+'</b><br><small>Modalidade padrão: '+esc(typeLabel(s.defaultAcquisitionType))+'</small></span><div class="row"><button type="button" class="secondary" data-open-supplier="'+esc(s.id)+'">Ver acerto e peças</button><button type="button" class="secondary" onclick="editSupplier(&quot;'+esc(s.id)+'&quot;)">Editar nome</button>'+(s.active?'<button type="button" class="secondary" onclick="deleteSupplier(&quot;'+esc(s.id)+'&quot;)">Excluir</button>':'<button type="button" class="secondary" onclick="toggleSupplierActive(&quot;'+esc(s.id)+'&quot;)">Reativar</button>')+'</div></div>').join('');
   const supplier=db.suppliers.find(row=>row.id===selectedSupplierId);let detail='';
   if(supplier){
