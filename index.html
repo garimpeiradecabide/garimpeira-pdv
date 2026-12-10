@@ -831,25 +831,27 @@ async function startLiveSession(){
   el('liveTitle').value='';await loadCloud();alert('Live iniciada. As próximas peças bipadas ficarão vinculadas a ela.');
 }
 async function buildLiveCommercialSummary(liveId){
-  const [itemsResult,bagsResult,paymentsResult]=await Promise.all([
+  const [itemsResult,allItemsResult,bagsResult,paymentsResult]=await Promise.all([
     sb.from('bag_items').select('id,bag_id,price_snapshot,status,live_session_id').eq('live_session_id',liveId).in('status',['reserved','sold']),
+    sb.from('bag_items').select('id,bag_id,price_snapshot,status').in('status',['reserved','sold']),
     sb.from('bags').select('id,customer_id,discount_amount').in('status',['open','closed']),
     sb.from('payments').select('bag_id,amount,base_amount,status,superseded_at').eq('status','paid').is('superseded_at',null)
   ]);
-  for(const result of [itemsResult,bagsResult,paymentsResult])if(result.error)throw result.error;
-  const items=itemsResult.data||[],bags=bagsResult.data||[],payments=paymentsResult.data||[];
+  for(const result of [itemsResult,allItemsResult,bagsResult,paymentsResult])if(result.error)throw result.error;
+  const items=itemsResult.data||[],allItems=allItemsResult.data||[],bags=bagsResult.data||[],payments=paymentsResult.data||[];
   const bagMap=new Map(bags.map(b=>[b.id,b]));
-  const byBag=new Map();
-  for(const item of items){const arr=byBag.get(item.bag_id)||[];arr.push(item);byBag.set(item.bag_id,arr);}
+  const liveByBag=new Map(),allByBag=new Map();
+  for(const item of items){const arr=liveByBag.get(item.bag_id)||[];arr.push(item);liveByBag.set(item.bag_id,arr);}
+  for(const item of allItems){const arr=allByBag.get(item.bag_id)||[];arr.push(item);allByBag.set(item.bag_id,arr);}
   let total=0,received=0,pieces=0;const customers=new Set();
-  for(const [bagId,bagItems] of byBag){
+  for(const [bagId,bagItems] of liveByBag){
     const bag=bagMap.get(bagId);if(!bag)continue;
     const gross=bagItems.reduce((sum,item)=>sum+Number(item.price_snapshot||0),0);
-    const discount=Number(bag.discount_amount||0);
-    const net=Math.max(0,gross-discount);
-    total+=net;pieces+=bagItems.length;customers.add(bag.customer_id);
-    const allBagItems=(await sb.from('bag_items').select('id,price_snapshot,status').eq('bag_id',bagId).in('status',['reserved','sold'])).data||[];
+    const allBagItems=allByBag.get(bagId)||[];
     const bagGross=allBagItems.reduce((sum,item)=>sum+Number(item.price_snapshot||0),0);
+    const discountShare=bagGross>0?Number(bag.discount_amount||0)*(gross/bagGross):0;
+    const net=Math.max(0,gross-discountShare);
+    total+=net;pieces+=bagItems.length;customers.add(bag.customer_id);
     const paid=payments.filter(p=>p.bag_id===bagId).reduce((sum,p)=>sum+Number(p.base_amount??p.amount??0),0);
     if(bagGross>0)received+=Math.min(net,paid*(gross/bagGross));
   }
