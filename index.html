@@ -153,6 +153,7 @@ let monthlyCustomerRankingError = null;
 let monthlyCustomerRankingLoadedMonth = null;
 // Senhas provisórias ficam apenas na memória desta tela administrativa; nunca são gravadas no banco.
 const pendingCustomerAccess = Object.create(null);
+const customerPaymentHistoryOpen = Object.create(null);
 let cameraScanner = null;
 let cameraTarget = null;
 let supplierDetailTab = 'pending';
@@ -573,7 +574,33 @@ function render(){
 function renderClients(){
   const q=(el('clientSearch').value||'').toLowerCase();
   el('clientList').innerHTML=db.clients.filter(c=>(c.name+' '+c.phone).toLowerCase().includes(q))
-    .map(c=>`<div class="statline"><span><b>${esc(c.name)}</b><br><small>${esc(c.phone)} • ${c.authUserId?'Acesso ativo':'Sem acesso ao portal'}</small></span><div class="row"><button class="secondary" onclick="editClientName('${c.id}')">Editar nome</button><button class="secondary" onclick="generateCustomerAccess('${c.id}')">${c.authUserId?'Gerar novo acesso':'Gerar acesso'}</button>${pendingCustomerAccess[c.id]?'<button onclick="sendCustomerAccessWhatsApp(\''+c.id+'\')">Enviar acesso pelo WhatsApp</button><button class="secondary" onclick="copyCustomerAccessPassword(\''+c.id+'\')">Copiar somente a senha</button>':''}</div></div>`).join('')||'<div class="empty">Nenhuma cliente cadastrada.</div>';
+    .map(c=>{
+      const opened=!!customerPaymentHistoryOpen[c.id];
+      return `<div class="card" style="margin:10px 0;padding:12px"><div class="statline"><span><b>${esc(c.name)}</b><br><small>${esc(c.phone)} • ${c.authUserId?'Acesso ativo':'Sem acesso ao portal'}</small></span><div class="row"><button class="secondary" onclick="editClientName('${c.id}')">Editar nome</button><button class="secondary" onclick="generateCustomerAccess('${c.id}')">${c.authUserId?'Gerar novo acesso':'Gerar acesso'}</button>${pendingCustomerAccess[c.id]?'<button onclick="sendCustomerAccessWhatsApp(\\''+c.id+'\\')">Enviar acesso pelo WhatsApp</button><button class="secondary" onclick="copyCustomerAccessPassword(\\''+c.id+'\\')">Copiar somente a senha</button>':''}</div></div><button type="button" class="secondary" style="margin-top:10px" onclick="toggleCustomerPaymentHistory(\\''+c.id+'\\')">${opened?'Ocultar histórico de pagamentos':'Histórico de pagamentos'}</button>${opened?customerPaymentHistoryHtml(c.id):''}</div>`;
+    }).join('')||'<div class="empty">Nenhuma cliente cadastrada.</div>';
+}
+function toggleCustomerPaymentHistory(customerId){
+  customerPaymentHistoryOpen[customerId]=!customerPaymentHistoryOpen[customerId];
+  renderClients();
+}
+function customerPaymentHistoryHtml(customerId){
+  const bagIds=new Set([
+    ...db.sales.filter(sale=>sale.customerId===customerId).map(sale=>sale.id),
+    ...Object.entries(db.bagMeta).filter(([id])=>id===customerId).map(([,meta])=>meta.id)
+  ]);
+  const rows=db.payments.filter(payment=>bagIds.has(payment.bag_id))
+    .sort((a,b)=>new Date(b.paid_at||b.created_at||0)-new Date(a.paid_at||a.created_at||0));
+  if(!rows.length)return '<div class="note" style="margin-top:10px">Nenhum pagamento registrado para esta cliente.</div>';
+  const purposes={first_item:'Primeira peça',bag_balance:'Saldo da sacolinha'};
+  const methods={pix:'Pix',card:'Cartão',cash:'Dinheiro',manual:'Registro manual'};
+  const statuses={paid:'Pago e aprovado',pending:'Pendente',failed:'Não aprovado',cancelled:'Cancelado',refunded:'Estornado'};
+  const paid=rows.filter(p=>p.status==='paid'&&!p.superseded_at).reduce((sum,p)=>sum+Number(p.base_amount??p.amount??0),0);
+  const pending=rows.filter(p=>p.status==='pending'&&!p.superseded_at).reduce((sum,p)=>sum+Number(p.amount||0),0);
+  return '<div class="note" style="margin-top:10px"><b>Resumo dos pagamentos</b><br>Total recebido: <b>'+money(paid)+'</b><br>Links pendentes: <b>'+money(pending)+'</b></div><div style="margin-top:10px"><b>Todos os registros</b>'+rows.map(p=>{
+    const date=p.paid_at||p.created_at;
+    const status=p.superseded_at?(p.status==='paid'?'Link antigo pago — conferir recebimento':'Link substituído — não utilizar'):(statuses[p.status]||p.status||'Status não informado');
+    return '<div class="statline"><span><b>'+esc(purposes[p.purpose]||p.purpose||'Pagamento')+'</b><br><small>'+esc(methods[p.method]||p.method||'Forma não informada')+' • '+(date?new Date(date).toLocaleString('pt-BR'):'Data não informada')+'</small></span><span style="text-align:right"><b>'+money(p.amount)+'</b><br><small>'+esc(status)+'</small></span></div>';
+  }).join('')+'</div>';
 }
 async function editClientName(customerId){
   const customer=db.clients.find(c=>c.id===customerId);
@@ -946,7 +973,7 @@ function renderCart(){
     const dateLabel=dateValue?new Date(dateValue).toLocaleString('pt-BR'):'Data não informada';
     return `<div class="statline"><span><b>${esc(purposeLabels[p.purpose]||p.purpose||'Pagamento')}</b><br><small>${esc(methodLabels[p.method]||p.method||'Forma não informada')} • ${dateLabel}</small>${p.due_at&&p.status==='pending'?'<br><small>Vencimento: '+new Date(p.due_at).toLocaleString('pt-BR')+'</small>':''}</span><span style="text-align:right"><b>${money(p.amount)}</b><br><span class="pill">${esc(statusLabel)}</span>${p.status==='paid'&&Number(p.base_amount||0)!==Number(p.amount||0)?'<br><small>Valor considerado: '+money(p.base_amount)+'</small>':''}</span></div>`;
   }).join('')||'<div class="empty">Nenhum pagamento registrado nesta sacolinha.</div>';
-  const paymentHistory=`<div class="note"><b>Resumo financeiro</b><br>Total confirmado: <b>${money(paidTotal)}</b><br>Saldo ainda a receber: <b>${money(balance)}</b><br>Links aguardando pagamento: <b>${money(pendingTotal)}</b></div><div class="card" style="padding:12px;margin:10px 0"><b>Histórico de pagamentos</b>${paymentRows}</div>`;
+  const paymentHistory=`<div class="note" style="margin:10px 0"><b>Resumo financeiro</b><br>Total confirmado: <b>${money(paidTotal)}</b><br>Saldo ainda a receber: <b>${money(balance)}</b><br>Links aguardando pagamento: <b>${money(pendingTotal)}</b></div>`;
   let firstPanel='';
   const customer=db.clients.find(c=>c.id===cid);
   const testCustomerName=(customer?.name||'').trim().toLowerCase();
