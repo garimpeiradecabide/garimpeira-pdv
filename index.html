@@ -962,11 +962,11 @@ function renderCart(){
     }else{
       firstPanel='<div class="note"><b>Sacolinha reservada para testes.</b><br>Não gere cobranças de produção para esta cliente.</div>';
     }
+  }else if(meta?.firstPaymentCombinedAt&&first?.status!=='paid'){
+    firstPanel='<div class="note"><b>Pagamento combinado autorizado pela Garimpeira.</b><br>A cliente está liberada para continuar comprando. O combinado não é desconto e não representa pagamento até você registrar o valor recebido.</div><div class="note"><b>Registrar pagamento da primeira peça</b><br>Depois de conferir o Pix, informe o valor que a cliente pagou pela primeira peça.<br><button onclick="registerFirstItemExternalPayment(\''+cid+'\')">Registrar Pix da primeira peça</button></div>';
+    if(balance>0)firstPanel+='<div class="note"><b>Saldo restante da sacolinha: '+money(balance)+'</b><br>Depois de registrar o pagamento da primeira peça, você poderá registrar os demais recebimentos.<br><button class="secondary" onclick="sendLiveBagInvoice(\''+cid+'\')">Enviar comanda da live</button></div>';
   }else if(Number(meta?.balancePaid||0)>0&&balance>0){
     firstPanel=`<div class="note"><b>Pagamento parcial registrado.</b><br>Total já recebido: ${money(paidCredit+Number(meta.balancePaid||0))}<br>Saldo pendente: <b>${money(balance)}</b><br>Registre o próximo recebimento quando a cliente pagar.</div><button onclick="registerExternalBagPayment('${cid}')">Registrar próximo pagamento</button> <button class="secondary" onclick="sendLiveBagInvoice('${cid}')">Enviar comanda da live</button>`;
-  }else if(meta?.firstPaymentCombinedAt&&meta?.firstPaymentCombinedScope===currentPaymentCombinedScope()&&first?.status!=='paid'){
-    firstPanel='<div class="note"><b>Pagamento combinado autorizado pela Garimpeira.</b><br>A cliente está liberada para continuar comprando. O combinado não representa pagamento recebido.</div>';
-    if(balance>0)firstPanel+='<div class="note"><b>Valor ainda a receber: '+money(balance)+'</b><br>Depois de conferir o Pix ou outro pagamento fora do sistema, registre o recebimento para finalizar a sacolinha.<br><button onclick="registerExternalBagPayment(\''+cid+'\')">Registrar pagamento recebido</button> <button class="secondary" onclick="sendLiveBagInvoice(\''+cid+'\')">Enviar comanda da live</button></div>';
   }else if(first?.status!=='paid'&&first?.status!=='pending'&&(!currentPaymentCombinedScope()||meta?.firstPaymentCombinedScope!==currentPaymentCombinedScope())){
     firstPanel=`<div class="note"><b>Primeira peça: pagamento obrigatório.</b><br>A cliente recebe a orientação automática e deve pagar esta peça para continuar comprando. Se você combinar o pagamento para depois, autorize abaixo.<div class="formgrid"><div class="field"><label for="firstPayMethod">Forma de pagamento</label><select id="firstPayMethod"><option value="pix">Pix</option><option value="card">Cartão de crédito</option></select></div></div><button onclick="createFirstItemCheckout('${cid}')">Gerar link da primeira peça e abrir WhatsApp</button> <button class="secondary" onclick="setFirstPaymentCombined('${cid}')" ${currentPaymentCombinedScope()?'':'disabled'}>Autorizar pagamento combinado</button> <button class="secondary" onclick="sendFirstItemPixCharge('${cid}')">Cobrar primeira peça</button></div>`;
   }else if(first?.status==='pending'){
@@ -1007,6 +1007,9 @@ function sendLiveBagInvoice(customerId){
   const discount=Number(meta.discount||0);
   const total=Math.max(0,subtotal-discount);
   const lines=items.map(item=>item.description+(item.size?' — '+item.size:'')+' — '+money(item.price));
+  const firstPaid=meta.firstPayment?.status==='paid'?Number(meta.firstPayment.base_amount||0):0;
+  const otherPaid=Number(meta.balancePaid||0);
+  const remaining=Math.max(0,total-firstPaid-otherPaid);
   const settings=db.paymentSettings||{};
   const pixKey=settings.pix_key||el('pixKey')?.value||'';
   const keyType=settings.pix_key_type||el('pixKeyType')?.value||'';
@@ -1014,7 +1017,7 @@ function sendLiveBagInvoice(customerId){
   const receiver=settings.pix_receiver||el('pixReceiver')?.value||'';
   if(!pixKey)return alert('Cadastre sua chave Pix na aba Pagamentos antes de enviar a comanda.');
   const firstName=customerFirstName(customer);
-  const message='Oi'+(firstName?', '+firstName:'')+'! 🤍 Segue a comanda da sua live na Garimpeira de Cabide:\n\n'+lines.join('\n')+'\n\nSubtotal: '+money(subtotal)+(discount>0?'\nDesconto: -'+money(discount):'')+'\n*TOTAL A PAGAR: '+money(total)+'*\n\n*Dados para pagamento via Pix*\nChave ('+keyType+'): '+pixKey+(provider?'\nInstituição: '+provider:'')+(receiver?'\nTitular: '+receiver:'')+'\n\nDepois de realizar o Pix, por favor, envie o comprovante por aqui. Assim que confirmarmos o recebimento, atualizaremos sua sacolinha e você poderá solicitar a entrega. 💚';
+  const message='Oi'+(firstName?', '+firstName:'')+'! 🤍 Segue a comanda da sua live na Garimpeira de Cabide:\n\n'+lines.join('\n')+'\n\nSubtotal: '+money(subtotal)+(discount>0?'\nDesconto real: -'+money(discount):'')+'\n*TOTAL DAS PEÇAS: '+money(total)+'*'+(firstPaid>0?'\nPrimeira peça já paga: -'+money(firstPaid):'')+(otherPaid>0?'\nOutros pagamentos recebidos: -'+money(otherPaid):'')+'\n*SALDO PENDENTE: '+money(remaining)+'*\n\n*Dados para pagamento via Pix*\nChave ('+keyType+'): '+pixKey+(provider?'\nInstituição: '+provider:'')+(receiver?'\nTitular: '+receiver:'')+'\n\nDepois de realizar o Pix, por favor, envie o comprovante por aqui. Assim que confirmarmos o recebimento, atualizaremos sua sacolinha e você poderá solicitar a entrega. 💚';
   window.open('https://wa.me/'+normalizeWhatsapp(customer.phone)+'?text='+encodeURIComponent(message),'_blank');
 }
 function normalizeWhatsapp(phone){
@@ -1114,6 +1117,25 @@ async function setFirstPaymentCombined(customerId){
  const {error}=await sb.rpc('admin_set_first_payment_combined',{p_bag_id:meta.id});
  if(error)return reportError(error,'Não foi possível autorizar o pagamento combinado.');
  await loadCloud();alert('Pagamento combinado autorizado. A cliente já pode continuar comprando.');
+}
+async function registerFirstItemExternalPayment(customerId){
+ const meta=db.bagMeta[customerId],items=db.bags[customerId]||[];
+ if(!meta?.id||!items.length)return alert('Não encontrei uma sacolinha aberta com peças.');
+ if(!meta.firstPaymentCombinedAt)return alert('O pagamento combinado ainda não foi autorizado para esta sacolinha.');
+ if(meta.firstPayment?.status==='paid')return alert('O pagamento da primeira peça já está registrado.');
+ const rawAmount=prompt('Informe o valor que você recebeu pela primeira peça. Esse valor será registrado como pagamento, nunca como desconto.','');
+ if(rawAmount===null)return;
+ const amount=parseMoneyInput(rawAmount);
+ if(!Number.isFinite(amount)||amount<=0)return alert('Informe um valor válido.');
+ const rawMethod=prompt('Forma recebida: digite PIX, CARTAO ou DINHEIRO.','PIX');
+ if(rawMethod===null)return;
+ const key=rawMethod.trim().toLocaleLowerCase('pt-BR'),method=key==='pix'?'pix':(key==='cartao'||key==='cartão')?'card':key==='dinheiro'?'cash':null;
+ if(!method)return alert('Forma inválida. Use PIX, CARTAO ou DINHEIRO.');
+ if(!confirm('Confirma que recebeu '+money(amount)+' da primeira peça por '+(method==='pix'?'Pix':method==='card'?'cartão':'dinheiro')+'? O valor será abatido do saldo, sem reduzir o lucro como desconto.'))return;
+ const {data,error}=await sb.rpc('admin_register_first_item_external_payment',{p_bag_id:meta.id,p_amount:amount,p_method:method});
+ if(error)return reportError(error,'Não foi possível registrar o pagamento da primeira peça.');
+ await loadCloud();
+ alert('Pagamento da primeira peça registrado! Saldo restante da sacolinha: '+money(data?.[0]?.remaining_balance||0)+'.');
 }
 async function registerExternalBagPayment(customerId,fullPaymentOnly=false){
  const meta=db.bagMeta[customerId],items=db.bags[customerId]||[];
