@@ -129,7 +129,7 @@ table{width:100%;border-collapse:collapse;margin-top:12px;background:white}th,td
   <section id="bags" class="panel"><div class="card"><h3>Solicitações de fechamento</h3><p class="sub">Pedidos enviados pelas clientes, aguardando conferência da Garimpeira.</p><div id="closeRequestList"></div></div><div class="card"><h3>Sacolinhas permanentes</h3><div id="bagList"></div></div></section>
   <section id="sales" class="panel"><div class="card"><h3>Ranking de clientes do mês</h3><p class="sub">As três clientes com maior valor em compras concluídas neste mês. O ranking recomeça a cada mês.</p><div id="monthlyCustomerRanking"></div></div><div class="card"><h3>Histórico de vendas concluídas</h3><p class="sub">Consulte compras finalizadas, peças, valores e pagamentos registrados. O histórico permanece aqui mesmo depois que a sacolinha sai da tela de vendas ao vivo.</p><input id="salesSearch" placeholder="Buscar por cliente ou telefone..." oninput="renderSales()"><div id="salesList"></div></div></section>
   <section id="deliveries" class="panel"><div class="card"><h3>Solicitações de entrega</h3><p class="sub">Pedidos enviados pelas clientes pelo portal. Aceite a solicitação e combine valor e pagamento diretamente pelo WhatsApp. O frete não é cobrado pelo sistema.</p><div id="deliveryRequestList"></div></div></section>
-  <section id="results" class="panel"><div class="card"><h3>Lucros e resultados</h3><p class="sub">Acompanhe vendas líquidas, custo/repasse, lucro bruto e valores efetivamente recebidos.</p><div class="formgrid"><div class="field"><label for="reportMode">Período do relatório</label><select id="reportMode" onchange="renderResults()"><option value="month">Por mês</option><option value="week">Por semana</option><option value="live">Por live</option></select></div><div class="field" id="reportMonthField"><label for="reportMonth">Mês</label><input id="reportMonth" type="month" onchange="renderResults()"></div><div class="field" id="reportWeekField" style="display:none"><label for="reportWeekDate">Escolha um dia da semana</label><input id="reportWeekDate" type="date" onchange="renderResults()"></div><div class="field" id="reportLiveField" style="display:none"><label for="reportLiveSession">Live</label><select id="reportLiveSession" onchange="renderResults()"></select></div></div><div id="reportSummary" class="grid"></div><div id="reportDetails"></div><p class="small-muted">Lucro bruto = venda líquida menos o custo das compras, o repasse integral das consignadas e os 60% de custo devidos nas peças por comissão. Os 40% restantes do custo são destacados como parte do brechó. Não desconta despesas fixas da loja. O valor recebido considera somente pagamentos confirmados.</p></div></section>
+  <section id="results" class="panel"><div class="card"><h3>Lucros e resultados</h3><p class="sub">Acompanhe vendas líquidas, custo/repasse, lucro bruto e valores efetivamente recebidos.</p><div class="formgrid"><div class="field"><label for="reportMode">Período do relatório</label><select id="reportMode" onchange="renderResults()"><option value="month">Por mês</option><option value="week">Por semana</option><option value="live">Por live</option></select></div><div class="field" id="reportMonthField"><label for="reportMonth">Mês</label><input id="reportMonth" type="month" onchange="renderResults()"></div><div class="field" id="reportWeekField" style="display:none"><label for="reportWeekDate">Escolha um dia da semana</label><input id="reportWeekDate" type="date" onchange="renderResults()"></div><div class="field" id="reportLiveField" style="display:none"><label for="reportLiveSession">Live</label><select id="reportLiveSession" onchange="renderResults()"></select><button id="deleteLiveButton" class="danger" type="button" onclick="deleteSelectedLive()" disabled>Excluir live selecionada</button><small class="small-muted">Só é possível excluir lives encerradas sem nenhuma peça vinculada.</small></div></div><div id="reportSummary" class="grid"></div><div id="reportDetails"></div><p class="small-muted">Lucro bruto = venda líquida menos o custo das compras, o repasse integral das consignadas e os 60% de custo devidos nas peças por comissão. Os 40% restantes do custo são destacados como parte do brechó. Não desconta despesas fixas da loja. O valor recebido considera somente pagamentos confirmados.</p></div></section>
   <section id="payments" class="panel"><div class="card"><h3>Configurações de recebimento e taxas</h3><p class="sub">Altere a chave aqui quando ela voltar do PicPay para o Mercado Pago. A mudança será refletida no portal das clientes.</p><div class="formgrid">
     <div class="field"><label for="pixKey">Chave Pix manual</label><input id="pixKey" placeholder="Chave Pix atual"></div>
     <div class="field"><label for="pixKeyType">Tipo de chave</label><select id="pixKeyType"><option value="celular">Celular</option><option value="cpf">CPF</option><option value="cnpj">CNPJ</option><option value="email">E-mail</option><option value="aleatoria">Aleatória</option></select></div>
@@ -880,6 +880,21 @@ function renderLiveSessionControls(){
   const history=(db.liveSessions||[]).filter(row=>row.closing_summary).map(liveSummaryHtml).join('');
   el('liveSessionControls').innerHTML=label+(history?'<h4>Fechamentos comerciais salvos</h4>'+history:'');
 }
+async function deleteSelectedLive(){
+  const liveId=el('reportLiveSession')?.value;
+  const live=(db.liveSessions||[]).find(row=>row.id===liveId);
+  if(!live)return alert('Selecione uma live para excluir.');
+  if(live.status!=='closed')return alert('Somente lives encerradas podem ser excluídas.');
+  const date=live.started_at?new Date(live.started_at).toLocaleString('pt-BR'):'Data não informada';
+  const message='EXCLUIR LIVE SEM VENDAS\\n\\n'+live.title+'\\n'+date+'\\n\\nO sistema só permitirá a exclusão se não existir nenhuma peça vinculada a esta live. Se houver qualquer peça, mesmo em sacolinha aberta ou não paga, o banco bloqueará a exclusão e preservará o histórico.\\n\\nDeseja continuar?';
+  if(!confirm(message))return;
+  const {error}=await sb.rpc('admin_delete_empty_live_session',{p_live_session_id:liveId});
+  if(error)return alert(error.message||'Não foi possível excluir esta live. O histórico foi preservado.');
+  await loadCloud();
+  if(el('reportMode'))el('reportMode').value='live';
+  renderResults();
+  alert('Live de teste excluída. Nenhuma venda, pagamento ou resultado financeiro foi alterado.');
+}
 function renderResults(){
   const mode=el('reportMode')?.value||'month';
   const monthField=el('reportMonthField'),weekField=el('reportWeekField'),liveField=el('reportLiveField');
@@ -891,6 +906,9 @@ function renderResults(){
   const liveSelect=el('reportLiveSession'),selectedLive=liveSelect.value;
   liveSelect.innerHTML='<option value="">Selecione uma live</option>'+db.liveSessions.map(row=>'<option value="'+row.id+'">'+esc(row.title)+' • '+new Date(row.started_at).toLocaleDateString('pt-BR')+' • '+esc(row.platform||'')+'</option>').join('');
   if(db.liveSessions.some(row=>row.id===selectedLive))liveSelect.value=selectedLive;
+  const deleteLiveButton=el('deleteLiveButton');
+  const selectedLiveRow=db.liveSessions.find(row=>row.id===liveSelect.value);
+  if(deleteLiveButton)deleteLiveButton.disabled=!selectedLiveRow||selectedLiveRow.status!=='closed';
   let start=null,end=null,liveId=null;
   if(mode==='month'){
     const value=el('reportMonth').value;if(value){start=new Date(value+'-01T00:00:00');end=new Date(start);end.setMonth(end.getMonth()+1);}
