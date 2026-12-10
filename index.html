@@ -117,7 +117,7 @@ table{width:100%;border-collapse:collapse;margin-top:12px;background:white}th,td
     </div><button onclick="addProduct()">Salvar produto e gerar etiqueta</button><div style="margin:16px 0 10px"><label for="productSearch">Pesquisar por nome ou código de barras</label><input id="productSearch" type="search" placeholder="Digite o nome ou código da peça para localizar..." oninput="renderProducts()"></div><div id="productList"></div>
   </div></section>
   <section id="stock" class="panel"><div class="card"><h3>Estoque e movimentações</h3><div id="stockList"></div></div></section>
-  <section id="live" class="panel"><div class="card"><h3>Controle da live</h3><div id="liveSessionControls"></div><div class="formgrid"><div class="field"><label for="liveTitle">Nome desta live</label><input id="liveTitle" placeholder="Ex.: Live de terça • novidades"></div><div class="field"><label for="livePlatform">Plataforma</label><select id="livePlatform"><option value="Facebook">Facebook</option><option value="TikTok">TikTok</option><option value="Instagram">Instagram</option><option value="WhatsApp">WhatsApp</option><option value="Outra">Outra</option></select></div></div><div class="row"><button onclick="startLiveSession()">Iniciar live</button><button class="secondary" onclick="endLiveSession()">Encerrar live atual</button></div><p class="small-muted">Inicie a live antes de começar a bipar as peças. Assim cada venda ficará vinculada ao resultado daquela live.</p></div><div class="card">
+  <section id="live" class="panel"><div class="card"><h3>Controle da live</h3><div id="liveSessionControls"></div><div class="formgrid"><div class="field"><label for="liveTitle">Nome desta live</label><input id="liveTitle" placeholder="Ex.: Live de terça • novidades"></div><div class="field"><label for="livePlatform">Plataforma</label><select id="livePlatform"><option value="Facebook">Facebook</option><option value="TikTok">TikTok</option><option value="Instagram">Instagram</option><option value="WhatsApp">WhatsApp</option><option value="Outra">Outra</option></select></div></div><div class="row"><button onclick="startLiveSession()">Iniciar live</button><button class="secondary" onclick="endLiveSession()">Encerrar live atual</button></div><p class="small-muted">A live é opcional para vendas comuns. Se houver uma live aberta, as peças serão vinculadas automaticamente a essa transmissão; sem live aberta, a venda será registrada normalmente, sem vínculo com transmissão.</p></div><div class="card">
     <h3>Frente de caixa • venda ao vivo</h3><div class="formgrid">
       <div class="field"><label for="liveClientSearch">Buscar cliente pelo nome</label><input id="liveClientSearch" placeholder="Digite o nome: Ana, Maria, Mara..." oninput="filterLiveClients()"><label for="liveClient">Cliente selecionada</label><select id="liveClient" onchange="renderCart()"></select></div>
       <div class="field"><label for="scan">Código de barras da peça</label><input id="scan" inputmode="numeric" autocomplete="off" placeholder="Use o leitor físico ou digite o código" onkeydown="if(event.key==='Enter'){event.preventDefault();scanProduct()}"><button type="button" class="secondary" style="margin-top:6px;width:100%" onclick="activatePhysicalScanner()">⌨️ Ativar leitor USB / Bluetooth</button><button type="button" class="secondary" style="margin-top:6px;width:100%" onclick="openCameraScan('live')">📷 Bipar com a câmera do celular</button><small class="small-muted" id="physicalScannerStatus">Leitor físico: conecte por USB ou Bluetooth em modo teclado e deixe o cursor neste campo. A leitura com Enter adiciona a peça.</small></div>
@@ -830,18 +830,53 @@ async function startLiveSession(){
   const {error}=await sb.from('live_sessions').insert({title,platform:el('livePlatform').value,status:'open'});if(error)return reportError(error,'Não foi possível iniciar a live.');
   el('liveTitle').value='';await loadCloud();alert('Live iniciada. As próximas peças bipadas ficarão vinculadas a ela.');
 }
+async function buildLiveCommercialSummary(liveId){
+  const [itemsResult,bagsResult,paymentsResult]=await Promise.all([
+    sb.from('bag_items').select('id,bag_id,price_snapshot,status,live_session_id').eq('live_session_id',liveId).in('status',['reserved','sold']),
+    sb.from('bags').select('id,customer_id,discount_amount').in('status',['open','closed']),
+    sb.from('payments').select('bag_id,amount,base_amount,status,superseded_at').eq('status','paid').is('superseded_at',null)
+  ]);
+  for(const result of [itemsResult,bagsResult,paymentsResult])if(result.error)throw result.error;
+  const items=itemsResult.data||[],bags=bagsResult.data||[],payments=paymentsResult.data||[];
+  const bagMap=new Map(bags.map(b=>[b.id,b]));
+  const byBag=new Map();
+  for(const item of items){const arr=byBag.get(item.bag_id)||[];arr.push(item);byBag.set(item.bag_id,arr);}
+  let total=0,received=0,pieces=0;const customers=new Set();
+  for(const [bagId,bagItems] of byBag){
+    const bag=bagMap.get(bagId);if(!bag)continue;
+    const gross=bagItems.reduce((sum,item)=>sum+Number(item.price_snapshot||0),0);
+    const discount=Number(bag.discount_amount||0);
+    const net=Math.max(0,gross-discount);
+    total+=net;pieces+=bagItems.length;customers.add(bag.customer_id);
+    const allBagItems=(await sb.from('bag_items').select('id,price_snapshot,status').eq('bag_id',bagId).in('status',['reserved','sold'])).data||[];
+    const bagGross=allBagItems.reduce((sum,item)=>sum+Number(item.price_snapshot||0),0);
+    const paid=payments.filter(p=>p.bag_id===bagId).reduce((sum,p)=>sum+Number(p.base_amount??p.amount??0),0);
+    if(bagGross>0)received+=Math.min(net,paid*(gross/bagGross));
+  }
+  total=Math.round(total*100)/100;received=Math.round(Math.min(total,received)*100)/100;
+  return {total_sold:total,pieces,customers:customers.size,received,pending:Math.round(Math.max(0,total-received)*100)/100,calculated_at:new Date().toISOString()};
+}
+function liveSummaryHtml(row){
+  const s=row.closing_summary;if(!s)return '';
+  return '<details class="card" style="margin:10px 0"><summary style="cursor:pointer"><b>'+esc(row.title)+'</b><br><small>'+new Date(row.started_at).toLocaleString('pt-BR')+' • Fechamento comercial</small></summary><div style="margin-top:10px"><div class="statline"><span>Total vendido (independente do pagamento)</span><b>'+money(s.total_sold)+'</b></div><div class="statline"><span>Peças</span><b>'+Number(s.pieces||0)+'</b></div><div class="statline"><span>Clientes</span><b>'+Number(s.customers||0)+'</b></div><div class="statline"><span>Já recebido</span><b>'+money(s.received)+'</b></div><div class="statline"><span>Falta receber</span><b>'+money(s.pending)+'</b></div><p class="small-muted">Resumo comercial da transmissão. Não altera Lucros e resultados.</p></div></details>';
+}
 async function endLiveSession(){
   const active=db.liveSessions.find(row=>row.status==='open'&&!row.ended_at);
   if(!active)return alert('Não há live aberta no momento.');
   if(!confirm('Encerrar a live "'+active.title+'"?'))return;
-  const {error}=await sb.from('live_sessions').update({status:'closed',ended_at:new Date().toISOString()}).eq('id',active.id);
-  if(error)return reportError(error,'Não foi possível encerrar a live.');
-  await loadCloud();alert('Live encerrada. O resultado dela ficará disponível na aba Lucros e resultados.');
+  try{
+    const summary=await buildLiveCommercialSummary(active.id);
+    const {error}=await sb.from('live_sessions').update({status:'closed',ended_at:new Date().toISOString(),closing_summary:summary}).eq('id',active.id);
+    if(error)throw error;
+    await loadCloud();
+    alert('LIVE ENCERRADA • RESUMO COMERCIAL\\n\\nTotal vendido: '+money(summary.total_sold)+'\\nPeças: '+summary.pieces+'\\nClientes: '+summary.customers+'\\nJá recebido: '+money(summary.received)+'\\nFalta receber: '+money(summary.pending)+'\\n\\nEste total comercial não altera Lucros e resultados. Você ainda pode enviar as comandas das sacolinhas.');
+  }catch(err){reportError(err,'Não foi possível encerrar e salvar o resumo comercial. A live não foi encerrada se ocorreu erro ao calcular ou salvar.');}
 }
 function renderLiveSessionControls(){
   const active=db.liveSessions.find(row=>row.status==='open'&&!row.ended_at);
-  const label=active?'<div class="note"><b>Live em andamento:</b> '+esc(active.title)+' • '+esc(active.platform||'Plataforma não informada')+' • iniciada em '+new Date(active.started_at).toLocaleString('pt-BR')+'</div>':'<div class="note">Nenhuma live em andamento. Inicie uma live antes de começar as vendas para separar o resultado por transmissão.</div>';
-  el('liveSessionControls').innerHTML=label;
+  const label=active?'<div class="note"><b>Live em andamento:</b> '+esc(active.title)+' • '+esc(active.platform||'Plataforma não informada')+' • iniciada em '+new Date(active.started_at).toLocaleString('pt-BR')+'</div>':'<div class="note">Nenhuma live em andamento. Você pode fazer vendas normalmente sem abrir uma live. Quando houver uma live aberta, as peças serão vinculadas automaticamente a ela.</div>';
+  const history=(db.liveSessions||[]).filter(row=>row.closing_summary).map(liveSummaryHtml).join('');
+  el('liveSessionControls').innerHTML=label+(history?'<h4>Fechamentos comerciais salvos</h4>'+history:'');
 }
 function renderResults(){
   const mode=el('reportMode')?.value||'month';
