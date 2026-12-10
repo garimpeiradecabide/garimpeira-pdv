@@ -990,6 +990,7 @@ function renderCart(){
     `<div class="statline"><span>Subtotal</span><b>${money(subtotal)}</b></div><div class="statline"><span>Desconto administrativo</span><b>${money(discount)}</b></div><div class="statline"><b>Total das peças</b><b>${money(total)}</b></div>`+
     paymentHistory+
     firstPanel+
+    (!isTestCustomer&&meta?.id&&items.length&&!firstPanel.includes('sendLiveBagInvoice')?'<div style="margin-top:12px"><button class="secondary" onclick="sendLiveBagInvoice(\\''+cid+'\\')">Enviar comanda da live</button></div>':'')+
     (meta&&items.length&&balance>0&&!isTestCustomer?`<div style="margin-top:12px"><button class="secondary" onclick="registerExternalBagPayment('${cid}',true)">Concluir venda — pagamento realizado externamente</button></div>`:'')+
     (meta?`<div class="row" style="margin-top:12px"><button class="secondary" onclick="setBagDiscount('${cid}')">Conceder / alterar desconto</button><button onclick="closeBag('${cid}')" ${items.length&&(total===0||(first?.status==='paid'&&balance===0))?'':'disabled'}>Finalizar sacolinha quitada</button></div>`:'');
 }
