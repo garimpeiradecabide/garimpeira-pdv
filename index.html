@@ -1065,11 +1065,11 @@ function renderCart(){
   const rows=clearButton+items.map(item=>{subtotal+=Number(item.price||0);const detail=item.itemDiscount>0?`<small>${esc(item.size)} • <s>${money(item.originalPrice)}</s> • Desconto ${money(item.itemDiscount)} • <b>${money(item.price)}</b></small>`:`<small>${esc(item.size)} • ${money(item.price)}</small>`;return `<div class="statline"><span>${esc(item.description)}<br>${detail}</span><button class="danger" onclick="removeBagItem('${cid}','${item.id}')">Remover</button></div>`;}).join('');
   const discount=Number(meta?.discount||0),total=Math.max(0,subtotal-discount),first=meta?.firstPayment;
   const paidCredit=first?.status==='paid'?Number(first.base_amount||0):0;
-  const balance=Math.max(0,total-paidCredit-Number(meta?.balancePaid||0)),balancePayment=meta?.balancePayment;
+  const balance=Math.max(0,total-paidCredit-Number(meta?.balancePaid||0)),credit=Math.max(0,paidCredit+Number(meta?.balancePaid||0)-total),balancePayment=meta?.balancePayment;
   const bagPayments=(db.payments||[]).filter(p=>p.bag_id===meta?.id).sort((a,b)=>new Date(b.created_at||0)-new Date(a.created_at||0));
   const paidTotal=bagPayments.filter(p=>p.status==='paid'&&!p.superseded_at).reduce((sum,p)=>sum+Number(p.base_amount??p.amount??0),0);
   const pendingTotal=bagPayments.filter(p=>p.status==='pending'&&!p.superseded_at).reduce((sum,p)=>sum+Number(p.amount||0),0);
-  const paymentHistory=`<div class="note" style="margin:10px 0"><b>Resumo financeiro</b><br>Total confirmado: <b>${money(paidTotal)}</b><br>Saldo ainda a receber: <b>${money(balance)}</b><br>Links aguardando pagamento: <b>${money(pendingTotal)}</b></div>`;
+  const paymentHistory=`<div class="note" style="margin:10px 0"><b>Resumo financeiro</b><br>Total confirmado: <b>${money(paidTotal)}</b><br>Saldo ainda a receber: <b>${money(balance)}</b><br>Crédito disponível na sacolinha: <b>${money(credit)}</b><br>Links aguardando pagamento: <b>${money(pendingTotal)}</b></div>`;
   let firstPanel='';
   const customer=db.clients.find(c=>c.id===cid);
   const testCustomerName=(customer?.name||'').trim().toLowerCase();
@@ -1115,7 +1115,7 @@ function renderCart(){
     firstPanel+
     (!isTestCustomer&&meta?.id&&items.length&&!firstPanel.includes('sendLiveBagInvoice')?'<div style="margin-top:12px"><button class="secondary" onclick="sendLiveBagInvoice(\''+cid+'\')">Enviar comanda da live</button></div>':'')+
     (meta&&items.length&&balance>0&&!isTestCustomer?`<div style="margin-top:12px"><button class="secondary" onclick="registerExternalBagPayment('${cid}',true)">Concluir venda — pagamento realizado externamente</button></div>`:'')+
-    (meta?`<div class="row" style="margin-top:12px"><button class="secondary" onclick="setBagDiscount('${cid}')">Conceder / alterar desconto</button><button onclick="closeBag('${cid}')" ${items.length&&(total===0||(first?.status==='paid'&&balance===0))?'':'disabled'}>Finalizar sacolinha quitada</button></div>`:'');
+    (meta?`<div class="row" style="margin-top:12px"><button class="secondary" onclick="setBagDiscount('${cid}')">Conceder / alterar desconto</button><button onclick="closeBag('${cid}')" ${items.length&&(total===0||(first?.status==='paid'&&balance===0&&credit===0))?'':'disabled'}>Finalizar sacolinha quitada</button></div>`:'');
 }
 function customerFirstName(customer){
   return String(customer?.name||'').trim().split(/\s+/)[0]||'';
@@ -1296,7 +1296,7 @@ async function closeBag(customerId){
   if(total>0&&meta.firstPayment?.status!=='paid')return alert('A primeira peça precisa estar paga e aprovada antes do fechamento.');
   const firstPaid=Number(meta.firstPayment?.base_amount||0);
   const remaining=Math.max(0,total-firstPaid-Number(meta.balancePaid||0));
-  if(remaining>0)return alert('Ainda existe saldo pendente de '+money(remaining)+'. Envie a cobrança diretamente pelo WhatsApp e registre o pagamento externo depois de conferir o recebimento.');
+  if(remaining>0)return alert('Ainda existe saldo pendente de '+money(remaining)+'. Envie a cobrança diretamente pelo WhatsApp e registre o pagamento externo depois de conferir o recebimento.');\n  const availableCredit=Math.max(0,firstPaid+Number(meta.balancePaid||0)-total);\n  if(availableCredit>0)return alert('A sacolinha tem '+money(availableCredit)+' de crédito. Ela continuará aberta para adicionar outras peças. Não finalize ainda.');
   if(!confirm(total===0?'O total da sacolinha está zerado pelo desconto administrativo. Deseja finalizar esta sacolinha sem registrar pagamento?':'A primeira peça e todos os pagamentos adicionais já foram confirmados. Deseja finalizar esta sacolinha?'))return;
   const {error}=await sb.rpc('admin_close_bag',{p_bag_id:meta.id,p_method:'pix',p_pix_amount:0,p_card_amount:0});
   if(error)return reportError(error,'Não foi possível finalizar a sacolinha.');
