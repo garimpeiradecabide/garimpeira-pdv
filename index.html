@@ -1069,7 +1069,7 @@ function renderCart(){
   const bagPayments=(db.payments||[]).filter(p=>p.bag_id===meta?.id).sort((a,b)=>new Date(b.created_at||0)-new Date(a.created_at||0));
   const paidTotal=bagPayments.filter(p=>p.status==='paid'&&!p.superseded_at).reduce((sum,p)=>sum+Number(p.base_amount??p.amount??0),0);
   const pendingTotal=bagPayments.filter(p=>p.status==='pending'&&!p.superseded_at).reduce((sum,p)=>sum+Number(p.amount||0),0);
-  const paymentHistory=`<div class="note" style="margin:10px 0"><b>Resumo financeiro</b><br>Total confirmado: <b>${money(paidTotal)}</b><br>Saldo ainda a receber: <b>${money(balance)}</b><br>Crédito disponível na sacolinha: <b>${money(credit)}</b><br>Links aguardando pagamento: <b>${money(pendingTotal)}</b></div>`;
+  const paymentHistory=`<div class="note" style="margin:10px 0"><b>Resumo financeiro</b><br>Total confirmado: <b>${money(paidTotal)}</b><br>Saldo ainda a receber: <b>${money(balance)}</b><br>Links aguardando pagamento: <b>${money(pendingTotal)}</b></div>`;
   let firstPanel='';
   const customer=db.clients.find(c=>c.id===cid);
   const testCustomerName=(customer?.name||'').trim().toLowerCase();
@@ -1095,7 +1095,7 @@ function renderCart(){
   }else if(first?.status==='pending'){
     firstPanel=`<div class="note"><b>Link da primeira peça pendente.</b><br>A cliente ainda não pagou. Você pode reenviar o link ou, se preferir permitir que ela continue comprando e pague depois, conceda pagamento combinado. Essa autorização não registra recebimento e invalida o link pendente no controle do sistema.<br><a href="https://wa.me/${normalizeWhatsapp(customer?.phone)}?text=${encodeURIComponent(firstPaymentMessage(customer,first))}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px 14px;border-radius:9px;background:#64765b;color:#fff;text-decoration:none;font-weight:600">Abrir WhatsApp com o link novamente</a><br><br><button onclick="setFirstPaymentCombined('${cid}')" ${currentPaymentCombinedScope()?'':'disabled'}>Conceder continuação da compra — pagamento combinado</button> <button class="secondary" onclick="sendFirstItemPixCharge('${cid}')">Cobrar primeira peça</button><br><br><button class="secondary" onclick="registerExternalBagPayment('${cid}')">Pagamento recebido por fora — registrar e finalizar</button></div>`;
   }else if(first?.status==='paid'){
-    firstPanel=`<div class="note"><b>Primeira peça paga e aprovada.</b><br>Crédito da peça já pago: ${money(first.base_amount)} • Taxa de processamento já paga: ${money(first.fee_amount)}<br>As próximas peças estão liberadas. Saldo das peças: ${money(balance)}.</div>`;
+    firstPanel=`<div class="note"><b>Primeira peça paga e aprovada.</b><br>Pagamento recebido: ${money(first.base_amount)} • Taxa de processamento já paga: ${money(first.fee_amount)}<br>As próximas peças estão liberadas. Saldo das peças: ${money(balance)}.</div>`;
     if(meta?.lateSupersededPayments?.length){
       firstPanel+=`<div class="note"><b>Atenção: um link antigo foi pago depois de substituído.</b><br>Confira esse recebimento manualmente antes de gerar outra cobrança. O sistema não vai cobrar novamente até essa conferência.</div>`;
     }else if(balance>0&&balancePayment?.status==='pending'){
@@ -1103,7 +1103,7 @@ function renderCart(){
     }else if(balance>0){
       firstPanel+=`<div class="note"><b>Saldo restante das peças: ${money(balance)}</b>${Number(meta?.balancePaid||0)>0?'<br>Pagamentos adicionais já conferidos: '+money(meta.balancePaid):''}<br>Envie a cobrança diretamente pelo WhatsApp. Depois de conferir o recebimento, registre abaixo.<br><button onclick="registerExternalBagPayment('${cid}')">Registrar pagamento recebido</button> <button class="secondary" onclick="sendLiveBagInvoice('${cid}')">Enviar comanda da live</button></div>`;
     }else if(credit>0){
-      firstPanel+=`<div class="note"><b>Adiantamento recebido: ${money(paidCredit+otherPaid)}</b><br>Crédito disponível para as próximas peças: <b>${money(credit)}</b>.<br>A sacolinha continua aberta para você adicionar outras peças. Não finalize ainda.</div>`;
+      firstPanel+=`<div class="note"><b>Pagamento recebido: ${money(paidCredit+otherPaid)}</b><br>O valor recebido cobre o total das peças. A diferença excedente não será mantida como crédito no PDV; você administra esse valor fora do sistema. Se não houver mais compras, finalize a sacolinha abaixo.</div>`;
     }else{
       firstPanel+=`<div class="note">A sacolinha já está totalmente quitada. Todos os pagamentos foram conferidos.</div>`;
     }
@@ -1117,7 +1117,7 @@ function renderCart(){
     firstPanel+
     (!isTestCustomer&&meta?.id&&items.length&&!firstPanel.includes('sendLiveBagInvoice')?'<div style="margin-top:12px"><button class="secondary" onclick="sendLiveBagInvoice(\''+cid+'\')">Enviar comanda da live</button></div>':'')+
     (meta&&items.length&&balance>0&&!isTestCustomer?`<div style="margin-top:12px"><button class="secondary" onclick="registerExternalBagPayment('${cid}',true)">Concluir venda — pagamento realizado externamente</button></div>`:'')+
-    (meta?`<div class="row" style="margin-top:12px"><button class="secondary" onclick="setBagDiscount('${cid}')">Conceder / alterar desconto</button><button onclick="closeBag('${cid}')" ${items.length&&(total===0||(first?.status==='paid'&&balance===0&&credit===0))?'':'disabled'}>Finalizar sacolinha quitada</button></div>`:'');
+    (meta?`<div class="row" style="margin-top:12px"><button class="secondary" onclick="setBagDiscount('${cid}')">Conceder / alterar desconto</button><button onclick="closeBag('${cid}')" ${items.length&&(total===0||(first?.status==='paid'&&balance===0))?'':'disabled'}>Finalizar sacolinha quitada</button></div>`:'');
 }
 function customerFirstName(customer){
   return String(customer?.name||'').trim().split(/\s+/)[0]||'';
@@ -1247,7 +1247,7 @@ async function registerFirstItemExternalPayment(customerId){
  const meta=db.bagMeta[customerId],items=db.bags[customerId]||[];
  if(!meta?.id||!items.length)return alert('Não encontrei uma sacolinha aberta com peças.');
  if(meta.firstPayment?.status==='paid')return alert('O pagamento da primeira peça já está registrado.');
- const rawAmount=prompt('Informe o valor total que você recebeu no primeiro Pix/adiantamento. Pode ser diferente e maior que o preço da primeira peça; o excedente ficará como crédito para as próximas peças. Será registrado como pagamento, nunca como desconto.','');
+ const rawAmount=prompt('Informe o valor total que você recebeu no primeiro Pix/adiantamento. Pode ser diferente do preço da primeira peça. O valor recebido será registrado como pagamento, nunca como desconto; qualquer excedente não será mantido como crédito no PDV.','');
  if(rawAmount===null)return;
  const amount=parseMoneyInput(rawAmount);
  if(!Number.isFinite(amount)||amount<=0)return alert('Informe um valor válido.');
@@ -1298,8 +1298,6 @@ async function closeBag(customerId){
   const firstPaid=Number(meta.firstPayment?.base_amount||0);
   const remaining=Math.max(0,total-firstPaid-Number(meta.balancePaid||0));
   if(remaining>0)return alert('Ainda existe saldo pendente de '+money(remaining)+'. Envie a cobrança diretamente pelo WhatsApp e registre o pagamento externo depois de conferir o recebimento.');
-  const availableCredit=Math.max(0,firstPaid+Number(meta.balancePaid||0)-total);
-  if(availableCredit>0)return alert('A sacolinha tem '+money(availableCredit)+' de crédito. Ela continuará aberta para adicionar outras peças. Não finalize ainda.');
   if(!confirm(total===0?'O total da sacolinha está zerado pelo desconto administrativo. Deseja finalizar esta sacolinha sem registrar pagamento?':'A primeira peça e todos os pagamentos adicionais já foram confirmados. Deseja finalizar esta sacolinha?'))return;
   const {error}=await sb.rpc('admin_close_bag',{p_bag_id:meta.id,p_method:'pix',p_pix_amount:0,p_card_amount:0});
   if(error)return reportError(error,'Não foi possível finalizar a sacolinha.');
