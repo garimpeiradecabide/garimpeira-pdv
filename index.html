@@ -259,7 +259,7 @@ async function loadCloud(){
   for(const item of bi.data){
     const bag=bagById.get(item.bag_id);if(!bag)continue;
     if(!db.bags[bag.customer_id])db.bags[bag.customer_id]=[];
-    const product=p.data.find(row=>row.id===item.product_id)||{};db.bags[bag.customer_id].push({id:item.id,productId:item.product_id,price:Number(item.price_snapshot||0),originalPrice:Number(item.original_price_snapshot??item.price_snapshot??0),itemDiscount:Number(item.item_discount_amount||0),cost:Number(item.cost_snapshot??product.cost??0),acquisitionType:item.acquisition_type_snapshot||product.acquisition_type||'purchase',liveSessionId:item.live_session_id||null,description:item.description_snapshot||'',size:item.size_snapshot||''});
+    const product=p.data.find(row=>row.id===item.product_id)||{};db.bags[bag.customer_id].push({id:item.id,productId:item.product_id,price:Number(item.price_snapshot||0),originalPrice:Number(item.original_price_snapshot??item.price_snapshot??0),itemDiscount:Number(item.item_discount_amount||0),cost:Number(item.cost_snapshot??product.cost??0),supplierId:item.supplier_id_snapshot||product.supplier_id||null,supplier:(s.data.find(row=>row.id===(item.supplier_id_snapshot||product.supplier_id))||{}).name||'',acquisitionType:item.acquisition_type_snapshot||product.acquisition_type||'purchase',liveSessionId:item.live_session_id||null,status:item.status,description:item.description_snapshot||'',size:item.size_snapshot||''});
   }
   render();
 }
@@ -968,13 +968,13 @@ function renderResults(){
     const liveBags=[];
     for(const sale of db.sales){
       const items=sale.items.filter(item=>item.liveSessionId===liveId);
-      if(items.length)liveBags.push({id:sale.id,customerId:sale.customerId,items,allItems:sale.items});
+      if(items.length)liveBags.push({id:sale.id,customerId:sale.customerId,items,allItems:sale.items,status:'closed'});
     }
     for(const [customerId,items] of Object.entries(db.bags||{})){
       const meta=db.bagMeta?.[customerId];
       if(!meta?.id)continue;
       const liveItems=items.filter(item=>item.liveSessionId===liveId);
-      if(liveItems.length)liveBags.push({id:meta.id,customerId,items:liveItems,allItems:items});
+      if(liveItems.length)liveBags.push({id:meta.id,customerId,items:liveItems,allItems:items,status:'open'});
     }
     const commercialTotal=liveBags.reduce((sum,bag)=>sum+bag.items.reduce((n,item)=>n+Number(item.price||0),0),0);
     const commercialPieces=liveBags.reduce((sum,bag)=>sum+bag.items.length,0);
@@ -987,13 +987,29 @@ function renderResults(){
       return sum+(bagGross>0?paid*(liveGross/bagGross):0);
     },0);
     const commercialPending=Math.max(0,commercialTotal-commercialReceived);
+    const supplierPreview=new Map();
+    for(const bag of liveBags){
+      for(const item of bag.items){
+        if(!item.supplierId)continue;
+        const key=item.supplierId;
+        if(!supplierPreview.has(key))supplierPreview.set(key,{name:item.supplier||'Fornecedora',pieces:0,sales:0,repasse:0,openPieces:0,closedPieces:0,types:new Set()});
+        const row=supplierPreview.get(key);
+        row.pieces++;
+        row.sales+=Number(item.price||0);
+        row.repasse+=supplierPayable(item);
+        row.types.add(item.acquisitionType||'purchase');
+        if(item.status==='sold'||bag.status==='closed')row.closedPieces++;else row.openPieces++;
+      }
+    }
+    const supplierPreviewRows=[...supplierPreview.values()].sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'));
+    const supplierPreviewHtml='<div style="grid-column:1/-1;margin-top:12px"><h3>Prévia de repasse por fornecedora</h3><p class="small-muted">Estimativa recalculada pelas peças desta live, respeitando a modalidade registrada em cada peça: consignação = 100% do custo; comissão = 60% do custo; compra = sem repasse. Sacolinhas ainda abertas aparecem como pendentes de conclusão. Se uma peça for retirada/esvaziada, ela sai automaticamente desta prévia após atualizar os dados. Esta previsão não registra pagamento nem altera o lucro.</p>'+(supplierPreviewRows.length?'<div class="table-wrap"><table><thead><tr><th>Fornecedora</th><th>Peças</th><th>Total de venda</th><th>Repasse estimado</th><th>Situação</th></tr></thead><tbody>'+supplierPreviewRows.map(row=>'<tr><td><b>'+esc(row.name)+'</b><br><small>'+[...row.types].map(typeLabel).join(' • ')+'</small></td><td>'+row.pieces+'<br><small>'+row.closedPieces+' concluída(s) • '+row.openPieces+' pendente(s)</small></td><td>'+money(row.sales)+'</td><td><b>'+money(row.repasse)+'</b></td><td>'+(row.openPieces?'Aguardando conclusão':'Concluída')+'</td></tr>').join('')+'</tbody></table></div>':'<div class="empty">Ainda não há peças vinculadas a fornecedoras nesta live.</div>')+'</div>';
     liveCommercialHtml='<div style="grid-column:1/-1"><h3>Resumo comercial da live</h3><p class="small-muted">Inclui peças nas sacolinhas concluídas e ainda abertas. Estes números são informativos e não alteram o cálculo do lucro.</p><div class="grid">'+[
       ['Total comercial da live',commercialTotal],
       ['Peças na live',commercialPieces],
       ['Clientes',commercialCustomers],
       ['Recebido nas sacolinhas',commercialReceived],
       ['Pendente nas sacolinhas',commercialPending]
-    ].map(([label,value])=>'<div class="card metric"><span>'+label+'</span><strong>'+((label==='Peças na live'||label==='Clientes')?Number(value).toLocaleString('pt-BR'):money(value))+'</strong></div>').join('')+'</div></div>';
+    ].map(([label,value])=>'<div class="card metric"><span>'+label+'</span><strong>'+((label==='Peças na live'||label==='Clientes')?Number(value).toLocaleString('pt-BR'):money(value))+'</strong></div>').join('')+'</div></div>'+supplierPreviewHtml;
   }
   const cards=[['Vendas líquidas',revenue],['Custo / repasse',cost],['Parte do brechó nas comissões',commissionShareTotal],['Lucro bruto',profit],['Lucro proporcional recebido',realizedProfit],['Recebido',received]];
   el('reportSummary').innerHTML=liveCommercialHtml+cards.map(([label,value])=>label==='Parte do brechó nas comissões'?'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong><small style="display:block;color:var(--muted);margin-top:5px">Ganho adicional nas vendas por comissão: <b>'+money(commissionExtraTotal)+'</b></small></div>':'<div class="card metric"><span>'+label+'</span><strong>'+money(value)+'</strong></div>').join('');
