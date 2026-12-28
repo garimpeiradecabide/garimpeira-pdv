@@ -1102,6 +1102,8 @@ function renderCart(){
       firstPanel+=`<div class="note"><b>Cobrança Pix do saldo enviada, aguardando aprovação.</b><br>Valor do Pix: ${money(balancePayment.amount)}<br>Vencimento: ${balancePayment.due_at?new Date(balancePayment.due_at).toLocaleString('pt-BR'):'15h do próximo dia'}<br><button class="secondary" onclick="sendBagBalanceWhatsApp('${cid}')">Abrir WhatsApp com a cobrança novamente</button></div>`;
     }else if(balance>0){
       firstPanel+=`<div class="note"><b>Saldo restante das peças: ${money(balance)}</b>${Number(meta?.balancePaid||0)>0?'<br>Pagamentos adicionais já conferidos: '+money(meta.balancePaid):''}<br>Envie a cobrança diretamente pelo WhatsApp. Depois de conferir o recebimento, registre abaixo.<br><button onclick="registerExternalBagPayment('${cid}')">Registrar pagamento recebido</button> <button class="secondary" onclick="sendLiveBagInvoice('${cid}')">Enviar comanda da live</button></div>`;
+    }else if(credit>0){
+      firstPanel+=`<div class="note"><b>Adiantamento recebido: ${money(paidCredit+Number(meta?.balancePaid||0))}</b><br>Crédito disponível para as próximas peças: <b>${money(credit)}</b>.<br>A sacolinha continua aberta para você adicionar outras peças. Não finalize ainda.</div>`;
     }else{
       firstPanel+=`<div class="note">A sacolinha já está totalmente quitada. Todos os pagamentos foram conferidos.</div>`;
     }
