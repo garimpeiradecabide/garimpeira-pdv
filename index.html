@@ -1298,7 +1298,9 @@ async function closeBag(customerId){
   if(total>0&&meta.firstPayment?.status!=='paid')return alert('A primeira peça precisa estar paga e aprovada antes do fechamento.');
   const firstPaid=Number(meta.firstPayment?.base_amount||0);
   const remaining=Math.max(0,total-firstPaid-Number(meta.balancePaid||0));
-  if(remaining>0)return alert('Ainda existe saldo pendente de '+money(remaining)+'. Envie a cobrança diretamente pelo WhatsApp e registre o pagamento externo depois de conferir o recebimento.');\n  const availableCredit=Math.max(0,firstPaid+Number(meta.balancePaid||0)-total);\n  if(availableCredit>0)return alert('A sacolinha tem '+money(availableCredit)+' de crédito. Ela continuará aberta para adicionar outras peças. Não finalize ainda.');
+  if(remaining>0)return alert('Ainda existe saldo pendente de '+money(remaining)+'. Envie a cobrança diretamente pelo WhatsApp e registre o pagamento externo depois de conferir o recebimento.');
+  const availableCredit=Math.max(0,firstPaid+Number(meta.balancePaid||0)-total);
+  if(availableCredit>0)return alert('A sacolinha tem '+money(availableCredit)+' de crédito. Ela continuará aberta para adicionar outras peças. Não finalize ainda.');
   if(!confirm(total===0?'O total da sacolinha está zerado pelo desconto administrativo. Deseja finalizar esta sacolinha sem registrar pagamento?':'A primeira peça e todos os pagamentos adicionais já foram confirmados. Deseja finalizar esta sacolinha?'))return;
   const {error}=await sb.rpc('admin_close_bag',{p_bag_id:meta.id,p_method:'pix',p_pix_amount:0,p_card_amount:0});
   if(error)return reportError(error,'Não foi possível finalizar a sacolinha.');
