@@ -202,7 +202,7 @@ el('loginForm').addEventListener('submit',async e=>{
   catch(err){console.error(err);el('loginMessage').textContent='Não foi possível entrar: '+(err.message||'verifique e-mail e senha');}
 });
 async function loadCloud(){
-  const [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,supplierPaymentItems,lots,lotReturns,productReturns,saleItemReturns,liveSupplierRepasse]=await Promise.all([
+  const [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,supplierPaymentItems,lots,lotReturns,productReturns,saleItemReturns,reservationSummary,reservationItems]=await Promise.all([
     sb.from('customers').select('*').order('created_at',{ascending:false}),
     sb.from('suppliers').select('*').order('name'),
     sb.from('products').select('*').order('created_at',{ascending:false}),
@@ -221,11 +221,12 @@ async function loadCloud(){
     sb.from('supplier_lot_returns').select('*').order('returned_at',{ascending:false}),
     sb.from('supplier_product_returns').select('*').order('returned_at',{ascending:false}),
     sb.from('sale_item_returns').select('*').order('returned_at',{ascending:false}),
-    sb.rpc('admin_get_latest_live_supplier_repasses')
+    sb.rpc('admin_get_supplier_reservation_summary'),
+    sb.rpc('admin_get_supplier_reservation_items')
   ]);
-  for(const r of [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,supplierPaymentItems,lots,lotReturns,productReturns,saleItemReturns]) if(r.error) throw r.error;
-  if(liveSupplierRepasse.error) throw liveSupplierRepasse.error;
-  db.supplierLiveRepasse=liveSupplierRepasse.data||[];
+  for(const r of [c,s,p,b,bi,cr,ps,pay,closedBags,soldItems,deliveryRows,liveSessions,supplierPayments,supplierPaymentItems,lots,lotReturns,productReturns,saleItemReturns,reservationSummary,reservationItems]) if(r.error) throw r.error;
+  db.supplierReservationSummary=reservationSummary.data||[];
+  db.supplierReservationItems=reservationItems.data||[];
   db.clients=c.data.map(x=>({id:x.id,name:x.name,phone:x.phone||'',email:x.email||'',authUserId:x.auth_user_id||null,obs:x.notes||''}));
   db.liveSessions=liveSessions.data||[];db.supplierPayments=supplierPayments.data||[];db.supplierPaymentItems=supplierPaymentItems.data||[];
   db.supplierLots=lots.data||[];db.supplierLotReturns=lotReturns.data||[];db.supplierProductReturns=productReturns.data||[];db.saleItemReturns=saleItemReturns.data||[];
@@ -663,8 +664,7 @@ function dateBR(value){
   return Number.isNaN(d.getTime())?'—':d.toLocaleDateString('pt-BR');
 }
 function renderSuppliers(){
-  const repasseRows=(db.supplierLiveRepasse||[]).filter(row=>!row.reserved_at);
-  const liveSummary=repasseRows.length?'<div class="card" style="margin:0 0 16px;padding:14px"><h3>Repasses da última live concluída</h3><p class="small-muted">'+esc(repasseRows[0].live_title||'Última live')+'</p>'+repasseRows.map(row=>'<div class="statline"><span><b>'+esc(row.supplier_name)+'</b><br><small>Repasse desta live</small></span><div class="row"><b>'+money(row.amount)+'</b><button type="button" onclick="reserveLiveSupplierPayout(\''+row.live_session_id+'\',\''+row.supplier_id+'\')">Reservado</button></div></div>').join('')+'</div>':'';
+  const liveSummary='';
 
   const rows=db.suppliers.map(s=>'<div class="statline" style="align-items:center"><span><b>'+esc(s.name)+'</b><br><small>Modalidade padrão: '+esc(typeLabel(s.defaultAcquisitionType))+'</small></span><div class="row"><button type="button" class="secondary" data-open-supplier="'+esc(s.id)+'">Ver acerto e peças</button><button type="button" class="secondary" onclick="editSupplier(&quot;'+esc(s.id)+'&quot;)">Editar nome</button>'+(s.active?'<button type="button" class="secondary" onclick="deleteSupplier(&quot;'+esc(s.id)+'&quot;)">Excluir</button>':'<button type="button" class="secondary" onclick="toggleSupplierActive(&quot;'+esc(s.id)+'&quot;)">Reativar</button>')+'</div></div>').join('');
   const supplier=db.suppliers.find(row=>row.id===selectedSupplierId);let detail='';
@@ -673,13 +673,21 @@ function renderSuppliers(){
     const due=sold.reduce((sum,item)=>sum+supplierPayable(item),0);
     const payments=db.supplierPayments.filter(row=>row.supplier_id===supplier.id).sort((a,b)=>new Date(b.paid_at)-new Date(a.paid_at));
     const paid=payments.reduce((sum,row)=>sum+Number(row.amount||0),0),pending=Math.max(0,due-paid);
+    const reserveSummary=(db.supplierReservationSummary||[]).find(row=>row.supplier_id===supplier.id)||{};
+    const reserved=Math.max(0,Number(reserveSummary.reserved_total||0));
+    const availableToReserve=Math.max(0,Number(reserveSummary.available_to_reserve||0));
+    const reservationBatches=[...new Set((db.supplierReservationItems||[]).filter(row=>row.supplier_id===supplier.id).map(row=>row.reservation_id))].map(id=>{
+      const items=(db.supplierReservationItems||[]).filter(row=>row.reservation_id===id);
+      const first=items[0]||{};
+      return {id,reservedAt:first.reserved_at,items:items.length,amount:items.reduce((sum,row)=>sum+Number(row.reserved_amount||0),0),paid:items.reduce((sum,row)=>sum+Number(row.paid_amount||0),0)};
+    }).sort((a,b)=>new Date(b.reservedAt)-new Date(a.reservedAt));
     const inStock=db.products.filter(p=>p.supplierId===supplier.id&&['Disponível','Reservada'].includes(p.status));
     const availableCount=inStock.filter(p=>p.status==='Disponível').length;
     const returns=db.supplierProductReturns.filter(row=>row.supplier_id===supplier.id).sort((a,b)=>new Date(b.returned_at)-new Date(a.returned_at));
-    const soldHtml=sold.length?sold.map(item=>{
+    const soldHtml=(sold.length?sold.map(item=>{
       const payable=supplierPayable(item),share=brechoCommissionShare(item),label=item.acquisitionType==='commission'?'Comissão':item.acquisitionType==='consignment'?'Consignação':'Compra';
       return '<div class="statline"><span><b>'+esc(item.description||'Peça')+'</b><br><small>'+dateBR(item.saleDate)+' • '+label+(item.acquisitionType==='commission'?' • Custo-base '+money(item.cost):'')+'</small></span><b>'+(payable>0?'Repasse: '+money(payable):'Sem repasse')+(share>0?'<br><small>Parte do brechó: '+money(share)+'</small>':'')+'</b></div>';
-    }).join(''):'<div class="empty">Nenhuma peça vendida desta fornecedora.</div>';
+    }).join(''):'<div class="empty">Nenhuma peça vendida desta fornecedora.</div>')+'<div class="card" style="margin-top:12px;padding:14px"><div class="statline"><span><b>Resumo das peças vendidas</b></span><b>'+sold.length+' peça(s)</b></div><div class="statline"><span><b>Total de repasse destas peças</b></span><b>'+money(due)+'</b></div><p class="small-muted" style="margin:8px 0 0">Este total considera a modalidade e o custo registrados em cada peça.</p></div>';
     const availableHtml=inStock.length?inStock.map(p=>{
       const actions=p.status==='Disponível'?'<button type="button" class="secondary" data-migrate-product="'+esc(p.id)+'">Migrar fornecedora / custo</button><button type="button" class="secondary" data-edit-product-cost="'+esc(p.id)+'">Editar custo</button><button type="button" class="secondary" data-edit-product-type="'+esc(p.id)+'">Alterar modalidade</button>'+(['consignment','commission'].includes(p.type)?'<button type="button" class="secondary" data-return-product="'+esc(p.id)+'">Registrar devolução</button>':''):'';
       return '<div class="statline"><span><b>'+esc(p.desc||'Peça')+'</b><br><small>'+esc(typeLabel(p.type))+' • '+esc(p.status)+' • Custo: '+money(p.cost)+'</small></span><div class="row">'+actions+'</div></div>';
@@ -687,7 +695,8 @@ function renderSuppliers(){
     const filters='<div class="row" style="margin:10px 0 14px"><button type="button" class="'+(supplierPieceFilter==='all'?'':'secondary')+'" data-piece-filter="all">Todas ('+(sold.length+inStock.length)+')</button><button type="button" class="'+(supplierPieceFilter==='sold'?'':'secondary')+'" data-piece-filter="sold">Vendidas ('+sold.length+')</button><button type="button" class="'+(supplierPieceFilter==='available'?'':'secondary')+'" data-piece-filter="available">No estoque ('+inStock.length+')</button></div>';
     let pieces=filters;if(supplierPieceFilter==='all'||supplierPieceFilter==='sold')pieces+='<h4>Peças vendidas ('+sold.length+')</h4>'+soldHtml;if(supplierPieceFilter==='all'||supplierPieceFilter==='available')pieces+='<h4 style="margin-top:22px">Peças no estoque ('+inStock.length+')</h4>'+availableHtml;
     const modalityContent='<div class="note"><b>Modalidade padrão da fornecedora</b><div class="row"><select id="supplierDefaultType"><option value="consignment">Consignação — 100% do custo para a fornecedora</option><option value="commission">Comissão — 60% do custo para a fornecedora / 40% para o brechó</option><option value="purchase">Compra — sem repasse</option></select><button type="button" onclick="saveSupplierDefaultType(&quot;'+esc(supplier.id)+'&quot;)">Salvar modalidade</button></div><small>Ao salvar, a modalidade será aplicada às '+availableCount+' peça(s) disponíveis desta fornecedora. Peças reservadas e vendidas não serão alteradas. Você poderá alterar cada peça disponível individualmente.</small></div>';
-    const pendingContent='<div class="card" style="margin:12px 0;padding:14px"><div class="statline"><span><b>Pendente a pagar</b></span><b>'+money(pending)+'</b></div>'+(pending>0?'<button style="margin-top:10px" onclick="registerSupplierPayment(&quot;'+esc(supplier.id)+'&quot)">Registrar pagamento</button>':'<p class="small-muted" style="margin:8px 0 0">Não há pagamentos pendentes para esta fornecedora.</p>')+'</div>';
+    const reservationHistory=reservationBatches.length?reservationBatches.map(batch=>'<div class="statline"><span><b>'+dateBR(batch.reservedAt)+' • '+batch.items+' peça(s)</b><br><small>Reservado: '+money(batch.amount)+' • Pago: '+money(batch.paid)+'</small></span><b>Saldo no cofre: '+money(Math.max(0,batch.amount-batch.paid))+'</b></div>').join(''):'<p class="small-muted">Nenhuma reserva registrada no cofre.</p>';
+    const pendingContent='<div class="card" style="margin:12px 0;padding:14px"><div class="statline"><span><b>Total pendente para a fornecedora</b></span><b>'+money(pending)+'</b></div><div class="statline"><span><b>Reservado no banco (cofre)</b></span><b>'+money(reserved)+'</b></div><div class="statline"><span><b>Ainda falta reservar</b></span><b>'+money(availableToReserve)+'</b></div>'+(availableToReserve>0?'<button style="margin-top:10px" onclick="reserveSupplierPayout(&quot;'+esc(supplier.id)+'&quot)">Reservar no banco</button>':'')+(reserved>0?'<button style="margin-top:10px" onclick="registerSupplierPayment(&quot;'+esc(supplier.id)+'&quot)">Fornecedora paga</button>':'')+'<h4 style="margin-top:18px">Histórico do cofre</h4>'+reservationHistory+'</div>';
     const historyContent=payments.length?payments.map(row=>{
       const linkedItems=db.supplierPaymentItems.filter(item=>item.payment_id===row.id);
       const piecesHtml=linkedItems.length?'<div style="margin-top:10px"><b>Peças incluídas ('+linkedItems.length+')</b>'+linkedItems.map(item=>{
@@ -806,22 +815,34 @@ async function registerSupplierProductReturn(productId){
   await loadCloud();selectedSupplierId=product.supplierId;renderSuppliers();alert('Devolução registrada. O cadastro do produto e o histórico de vendas foram preservados.');
 }
 
+async function reserveSupplierPayout(supplierId){
+  const supplier=db.suppliers.find(row=>row.id===supplierId);if(!supplier)return;
+  const summary=(db.supplierReservationSummary||[]).find(row=>row.supplier_id===supplierId)||{};
+  const amount=Number(summary.available_to_reserve||0);
+  if(amount<=0)return alert('Não há repasse novo disponível para reservar.');
+  if(!confirm('Confirmar que você guardou no banco '+money(amount)+' referente às peças vendidas de '+supplier.name+'?\n\nAs peças ficarão vinculadas a este lote. A pendência com a fornecedora continuará aberta até você registrar “Fornecedora paga”.'))return;
+  const {data,error}=await sb.rpc('admin_reserve_supplier_payout',{p_supplier_id:supplierId});
+  if(error)return reportError(error,'Não foi possível reservar o valor no banco.');
+  await loadCloud();selectedSupplierId=supplierId;supplierDetailTab='pending';renderSuppliers();
+  alert('Reserva registrada no cofre: '+money(data?.[0]?.reserved_amount??amount)+'. O valor continua pendente para a fornecedora.');
+}
 async function registerSupplierPayment(supplierId){
   const supplier=db.suppliers.find(row=>row.id===supplierId);if(!supplier)return;
-  const sold=db.sales.flatMap(sale=>sale.items.filter(item=>item.supplierId===supplierId));
-  const due=sold.reduce((sum,item)=>sum+supplierPayable(item),0);
-  const paid=db.supplierPayments.filter(row=>row.supplier_id===supplierId).reduce((sum,row)=>sum+Number(row.amount||0),0);
-  const remaining=Math.max(0,due-paid);if(remaining<=0)return alert('Não há saldo pendente para esta fornecedora.');
-  const raw=prompt('Quanto você pagou para '+supplier.name+'? Saldo pendente: '+money(remaining),remaining.toFixed(2).replace('.',','));if(raw===null)return;
-  const amountText=String(raw).trim();const amount=amountText.includes(',')?Number(amountText.replace(/\./g,'').replace(',','.')):Number(amountText);
-  if(!Number.isFinite(amount)||amount<=0||amount>remaining+0.001)return alert('Informe um valor válido, até '+money(remaining)+'.');
+  const summary=(db.supplierReservationSummary||[]).find(row=>row.supplier_id===supplierId)||{};
+  const reserved=Math.max(0,Number(summary.reserved_total||0));
+  if(reserved<=0)return alert('Não há valor reservado no banco para esta fornecedora.');
+  const raw=prompt('Quanto você pagou para '+supplier.name+'? Valor reservado no banco: '+money(reserved),reserved.toFixed(2).replace('.',','));if(raw===null)return;
+  const amount=parseMoneyInput(raw);
+  if(!Number.isFinite(amount)||amount<=0||amount>reserved+0.001)return alert('Informe um valor válido, até '+money(reserved)+'.');
   const today=new Date(),todayIso=today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
   const date=prompt('Data do pagamento (AAAA-MM-DD):',todayIso);if(date===null)return;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||Number.isNaN(new Date(date+'T12:00:00').getTime()))return alert('Informe a data no formato AAAA-MM-DD.');
   const description=prompt('Observação do pagamento (opcional):','')||null;
-  const {error}=await sb.rpc('admin_register_supplier_payment',{p_supplier_id:supplierId,p_amount:amount,p_paid_at:new Date(date+'T12:00:00').toISOString(),p_description:description});
+  if(!confirm('Confirma que transferiu '+money(amount)+' para '+supplier.name+'? Esse valor será baixado do cofre e da pendência da fornecedora.'))return;
+  const {error}=await sb.rpc('admin_register_supplier_reserved_payment',{p_supplier_id:supplierId,p_amount:amount,p_paid_at:new Date(date+'T12:00:00').toISOString(),p_description:description});
   if(error)return reportError(error,'Não foi possível registrar o pagamento à fornecedora.');
-  await loadCloud();selectedSupplierId=supplierId;supplierDetailTab='pending';renderSuppliers();alert('Pagamento registrado. O saldo pendente da fornecedora foi atualizado. O pagamento ficou no Histórico de pagamento.');
+  await loadCloud();selectedSupplierId=supplierId;supplierDetailTab='pending';renderSuppliers();
+  alert('Pagamento registrado. O valor pago foi baixado do cofre e da pendência da fornecedora.');
 }
 async function startLiveSession(){
   const title=el('liveTitle').value.trim();if(!title)return alert('Dê um nome para esta live.');
